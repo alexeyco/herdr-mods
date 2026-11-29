@@ -1,0 +1,24 @@
+# Security Policy
+
+## Reporting a vulnerability
+
+Report it privately through GitHub: the repository's **Security** tab → **Report a vulnerability**. Please don't open a public issue, and don't disclose it until it's fixed.
+
+Include the mod's version (from its `mod.json`), Herdr's version, your platform, the steps to reproduce it, and what an attacker could do. If an AI tool found it, say so, and confirm it yourself first.
+
+You'll get a reply as soon as possible, and updates until it's fixed.
+
+## Supported versions
+
+The latest version of the mod on `master`. Update the mod before reporting.
+
+## Scope
+
+This mod runs on your computer with Herdr's permissions, so these are of particular interest:
+
+- **Shell commands.** Anything that lets input from the file tree, Git, web addresses or agent output run as a command is high severity.
+- **Messages to agents.** Text that reaches an agent as something other than the message the person chose to send counts.
+- **Secrets.** Anything that exposes an API key or a login token counts.
+- **Files the mod writes.** A write outside what the mod says it writes counts.
+
+Out of scope: anything that already needs code running on your machine, or write access to your Herdr folder or layouts.
