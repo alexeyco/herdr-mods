@@ -102,6 +102,15 @@ The system SHALL show a hierarchical directory tree with collapsible folders ins
 - **THEN** the active pane flips between tree and diff, and its cursor is revealed on screen
 - **AND** with the keys.json `mod:revue` section installed, `Tab` arrives as the `pane` command and flips panes the same way; a bare Tab without that section stays the window's own focus traversal
 
+### Pane header and tree root
+
+The system SHALL name its pane `revue` and SHALL show the repository path as the file tree's root row — muted like the agent window's cwd and home-relative (`/Users/x/…`, `/home/x/…` → `~/…`), like a file picker's root. Herdr's pane header is a single bright string, so the path lives in the tree, not the header. The branch reads in the info popup; the footer's right hint carries the refreshing state, the file/reviewed counts and what a close will send.
+
+#### Named pane and tree root
+
+- **WHEN** the review binds a source
+- **THEN** the pane header reads `revue` and the tree's root row shows `~/…` muted
+
 ### Diff view
 
 The system SHALL render the selected file with full-file context and syntax highlighting for every file type (known language families use their keywords and comment styles, anything else a generic lexer), the line type (`+`, `-`, context) carried by a background tint, with two narrow line-number gutters (old and new, blank on the side a line does not exist); the gutter of a changed side carries a stronger tint and coloured numbers, the other stays dim. A cursor line and the comment icon mark annotated lines. Code uses the person's terminal font and size, rows at 1.5x the code size and gutters at 2.8x. Each column carries a sub-header: the left holds the filter switcher, the right the file's icon and name plus the Wrap switcher. No `+`/`-` glyphs and no `@@` hunk headers are drawn. Rows give hover feedback; horizontal scroll stops at the longest line, and either direction moves the cursor into the diff pane. The wrap column subtracts exactly the lanes and gaps the row renders — with or without line numbers — so a wrapped row is sized for what it draws and its last line is never clipped. A comment reads only on the side it names: a `+` note on new line N does not also appear after old line N. Inserting or removing a comment row keeps the cursor on the line it named.

@@ -164,7 +164,7 @@ const sandbox = {
 vm.createContext(sandbox);
 vm.runInContext(
   source
-  + "\n;const ui = { header, body, statusBar, modal, errorPanel };"
+  + "\n;const ui = { body, statusBar, modal, errorPanel };"
   + "\n;globalThis.Revue = Revue;"
   + "\n;globalThis.__paneKey = paneKey;"
   + "\n;globalThis.__git = { readFile, loadDiff, currentBranch, untrackedFiles, trackedFiles, resolveRoot };",
@@ -580,7 +580,7 @@ test("dispatch: the error panel owns the keyboard and answers the mode keys", as
 test("dispatch: page movement sizes by the measured panel", async () => {
   const view = await openedView();
   assert.equal(view.pageRows(), 20, "before the first measurement: twenty rows stand in");
-  view.size = { height: 60 + 28 * 21 };
+  view.size = { height: 24 + 28 * 21 };
   assert.equal(view.pageRows(), 28, "one page of the rows that fit");
 });
 

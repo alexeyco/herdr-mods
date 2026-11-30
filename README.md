@@ -25,6 +25,7 @@ The agent follows the mod's `RECIPE.md`.
 
 Press **Cmd+Shift+R** in a tab with an agent (or run **"Revue: review in a tab"** from the palette). The review opens in its own tab named Revue, bound to the agent of the space you pressed from — pressing in the revue space reviews revue, in another space reviews that one. With no agent to bind — and no remembered one either — a popup lets you pick.
 
+- The pane header reads `revue`; the repository path is the file tree's root row — muted and home-relative (`~/…`), like a file picker's root. The branch reads in the info popup (`i`); the footer's right hint shows refreshing state, counts and what a close will send.
 - The tree on the left is a real directory hierarchy, resizable by dragging the divider (160–480px); the diff on the right shows the whole file, coloured by line type, and takes the remaining width.
 - The left sub-header switches filters: **Unstaged** (working tree vs index, the default, keys `1/2/3`), **Staged** (index vs HEAD), **All** (every tracked file — comment on anything, even on a clean branch). Unstaged includes untracked files by default; `u` hides or shows them; `f` shows only annotated files; `F` hides reviewed ones.
 - The right sub-header shows the file and switches **Wrap** (`w`); wrapped lines stay inside the column and follow the pane's actual width. Unified with full context is the only view.

@@ -2,9 +2,10 @@
 // gateway the core session expects, plus the launch-time reads (source tab,
 // agent, settings) and the delivery/close side effects.
 import {
-  readTextFile, appHome, exec, hc, notify, focused, agents, spaces, panes, shared, setShared, keys,
+  readTextFile, appHome, exec, hc, notify, focused, agents, spaces, panes, run, shared, setShared, keys,
 } from "herdr";
 import { mergeSettings } from "../core/settings.js";
+import { shortPath } from "../core/layout.js";
 import { resolveRoot, currentBranch, loadDiff, untrackedFiles, trackedFiles, readFile } from "./git.js";
 
 // The merged settings for `name` plus a list of problems to show the person.
@@ -71,6 +72,16 @@ export async function sourceForChoice(choice) {
   const root = await resolveRoot(agentCwd || space?.folder, space?.machine);
   if (!root) return { error: "Not a git repository" };
   return { source: { tab: choice.tab, space: choice.space, agent: choice.address, machine: space?.machine ?? null, root } };
+}
+
+// Name the review's pane "revue" (bright, like the agent's program name);
+// the muted home-relative path reads in the mod's path bar directly below,
+// since Herdr's header is a single bright string with no two-tone cwd.
+export function renameOwnPane(root) {
+  const space = spaces().find((s) => s.active);
+  const tab = (space?.tabs ?? []).find((t) => t.active)?.id;
+  const pane = panes().find((p) => p.mod === "revue" && p.tab === tab)?.pane;
+  if (pane) run("pane.rename", { pane, name: "revue" });
 }
 
 // The key that flips the review's panes: Tab when the person installed the

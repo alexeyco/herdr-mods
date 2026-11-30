@@ -32,3 +32,8 @@ export function rowHeightFor(wrap, kind, text, chars, rowH) {
   if (!wrap || kind !== "line") return rowH;
   return wrappedLines(text, chars) * rowH;
 }
+
+// Home-relative path for display: /Users/x/… and /home/x/… read as ~/…
+export function shortPath(p) {
+  return (p ?? "").replace(/^\/(Users|home)\/[^/]+/, "~");
+}

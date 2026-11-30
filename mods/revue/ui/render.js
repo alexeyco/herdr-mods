@@ -2,11 +2,11 @@
 // and the theme. No state lives here; handlers come in through hooks so the
 // view owns focus, scrolls and modals. theme() is a presentation input (see
 // kit.js); gateway I/O stays in adapters/.
-import { div, svg } from "gpui-kit";
+import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, h_resizable, resizable_panel, Scrollbar } from "gpui-base";
 import { syntaxColors } from "../core/syntax.js";
 import { wrapRuns } from "../core/diff.js";
-import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor } from "../core/layout.js";
+import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor, shortPath } from "../core/layout.js";
 import {
   TREE_ROW_H, ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
   row, badge, segment, segmentIcon, keycap, popupPanel, scrim, popupTitle, hint, commentIcon, button,
@@ -14,27 +14,6 @@ import {
 } from "./kit.js";
 
 const FILTERS = [["unstaged", "Unstaged", "1"], ["staged", "Staged", "2"], ["all", "All", "3"]];
-
-export function header(s, t) {
-  return h_flex()
-    .h(36)
-    .px(10)
-    .gap(8)
-    .items_center()
-    .border_b(1)
-    .border_color(t.border)
-    .child(div().flex_1())
-    // The branch as Herdr's own footer draws it: icon plus name, muted.
-    // 11.8px is an audited exception: it matches that footer's caption.
-    .child(h_flex().gap(6).items_center().text_size(11.8).text_color(t.muted)
-      .child(svg("mods/revue/icons/branch.svg").size(13))
-      .child(s.branch))
-    .child(div().flex_1())
-    .child(h_flex().gap(6).items_center()
-      .when(s.refreshing, (el) => el.child(hint("refreshing…")))
-      .child(commentIcon(14).text_color(s.annotations.size ? t.accent : t.dim))
-      .child(div().text_color(t.muted).child(String(s.annotations.size))));
-}
 
 // The body is a resizable master–detail: the tree keeps a minimum, a
 // preferred start and a maximum; the diff takes the surplus. With the tree
@@ -69,14 +48,19 @@ function treeBar(s, t, hooks) {
 
 function treePane(s, t, h, hooks, icons) {
   // The panel owns the width along the split; the pane fills it, so the
-  // sub-header and the list span the whole pane, not their content.
+  // sub-header and the list span the whole pane, not their content. The
+  // repository path reads as the tree's root, like a file picker's, muted.
   return v_flex()
     .flex_1()
     .min_w(0)
     .h(h)
     .child(treeBar(s, t, hooks))
+    .child(h_flex().h(20).flex_none().px(8).items_center()
+      .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap()
+        .text_size(SMALL).text_color(t.muted)
+        .child(shortPath(s.source?.root ?? ""))))
     .child(
-      v_flex().relative().h(Math.max(0, h - 28))
+      v_flex().relative().h(Math.max(0, h - 48))
         .when(s.rows.length > 0, (el) => el
           .child(
             v_virtual_list("revue-tree", s.rows.length, TREE_ROW_H,
@@ -313,9 +297,7 @@ export function statusBar(s, t, hooks, editing, paneKey) {
         .child(keycap(key))
         .child(div().text_size(11).text_color(t.muted).child(label))))
     .child(div().flex_1().min_w_0().truncate().text_right().text_size(SMALL).text_color(t.dim)
-      .child(s.annotations.size
-        ? `${s.order.length} files · ${s.reviewed.size} reviewed · close sends ${s.annotations.size}`
-        : `${s.order.length} files · ${s.reviewed.size} reviewed`));
+      .child(`${s.refreshing ? "refreshing… · " : ""}${s.order.length} files · ${s.reviewed.size} reviewed${s.annotations.size ? ` · close sends ${s.annotations.size}` : ""}`));
 }
 
 // A hint line of keycap + label pairs, as the example mod draws them.

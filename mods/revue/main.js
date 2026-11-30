@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS } from "./core/settings.js";
 import { resolveBinding } from "./core/keys.js";
 import { wrappedLines } from "./core/diff.js";
 import { wrapChars } from "./core/layout.js";
-import { createGateway, loadSettings, resolveSource, loadDraft, saveDraft, clearDraft, paneKey, loadSource, saveSource, agentChoices, sourceForChoice } from "./adapters/herdr.js";
+import { createGateway, loadSettings, resolveSource, loadDraft, saveDraft, clearDraft, paneKey, loadSource, saveSource, agentChoices, sourceForChoice, renameOwnPane } from "./adapters/herdr.js";
 import { followFileIcons } from "./adapters/file-icons.js";
 import * as ui from "./ui/render.js";
 import { RADIUS, codeSize, rowHeight } from "./ui/kit.js";
@@ -91,6 +91,7 @@ export default class Revue extends View {
       await this.s.open(chosen, settings.filter);
       this.warnSnapshot();
       saveSource(chosen);
+      renameOwnPane(chosen.root);
       this.syncDraft();
     } else {
       // Nothing to bind: offer the agents rather than a Retry that cannot
@@ -116,6 +117,7 @@ export default class Revue extends View {
     }
     this.modal = null;
     saveSource(source);
+    renameOwnPane(source.root);
     const draft = loadDraft();
     if (draft?.source?.tab === source.tab) this.s.restore(draft.state);
     await this.s.open(source, this.initialFilter ?? DEFAULT_SETTINGS.filter);
@@ -339,7 +341,7 @@ export default class Revue extends View {
   pageRows() {
     const h = this.size?.height;
     if (!h) return 20;
-    return Math.max(4, Math.floor(Math.max(0, h - 60) / rowHeight()));
+    return Math.max(4, Math.floor(Math.max(0, h - 24) / rowHeight()));
   }
 
   // Bring the cursor of the pane we just switched to on screen.
@@ -549,11 +551,11 @@ export default class Revue extends View {
       return root.child(ui.errorPanel(s, t, hooks));
     }
     // Virtual lists need definite pixel heights: measure the root, hand the
-    // panels exact heights (header 36 + status 24).
-    const h = Math.max(0, (this.size?.height ?? 0) - 60);
+    // panels exact heights (the pane header is Herdr's; only the 24px footer
+    // is ours).
+    const h = Math.max(0, (this.size?.height ?? 0) - 24);
     const m = this.modal;
     return root
-      .child(ui.header(s, t))
       .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.buildEditEl(), this.diffW, this.editScroll))
       .child(ui.statusBar(s, t, hooks, this.editing, paneKey()))
       .when(m, (el) => el.child(ui.modal(m, s, t, {

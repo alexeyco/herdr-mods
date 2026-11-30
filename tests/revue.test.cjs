@@ -34,7 +34,7 @@ const NAMES = [
   "fileIcon", "isLight",
   "tokenizeLine", "languageOf",
   "wrappedLines", "wrapRuns",
-  "CHAR_W", "GUTTER_W", "LANE_W", "CELL_GAP", "textStart", "wrapChars", "rowHeightFor",
+  "CHAR_W", "GUTTER_W", "LANE_W", "CELL_GAP", "textStart", "wrapChars", "rowHeightFor", "shortPath",
 ];
 vm.runInContext(source + `\n;Object.assign(globalThis, { ${NAMES.join(", ")} });`, sandbox, { filename: "revue-glue.js" });
 const {
@@ -47,7 +47,7 @@ const {
   fileIcon, isLight,
   tokenizeLine, languageOf,
   wrappedLines, wrapRuns,
-  CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor,
+  CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor, shortPath,
 } = sandbox;
 
 const SAMPLE = [
@@ -476,6 +476,13 @@ test("wrappedLines: greedy word wrap counts whole lines", () => {
   assert.equal(wrappedLines("aaa bbb ccc", 8), 2);
   assert.equal(wrappedLines("x".repeat(25), 10), 3);
   assert.equal(wrappedLines("", 40), 1);
+});
+
+test("layout: home paths read as ~", () => {
+  assert.equal(shortPath("/Users/alexeyco/etc/github.com/alexeyco/revue"), "~/etc/github.com/alexeyco/revue");
+  assert.equal(shortPath("/home/alice/repo"), "~/repo");
+  assert.equal(shortPath("/srv/repo"), "/srv/repo");
+  assert.equal(shortPath(""), "");
 });
 
 test("wrapRuns: the drawn lines are exactly the counted lines", () => {
