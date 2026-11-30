@@ -179,22 +179,27 @@ function diffPane(s, t, h, hooks, icons, editing, editEl, diffW, editScroll) {
 // line (virtual lists forbid handlers in their renderers), and the editor
 // row sits directly under the line it comments.
 function editWindow(s, t, h, hooks, editing, editEl, chars, editScroll) {
-  const at = s.diffRows.findIndex((r) => {
-    const l = s.rowLine(r);
-    return l && editing.target.file === s.selected
-      && (l.type === "-" ? l.oldLine : l.newLine) === editing.target.line
-      && (l.type === editing.target.type || editing.target.type === " ");
-  });
-  const from = Math.max(0, at - 20);
-  const to = Math.min(s.diffRows.length, at + 40);
+  // The plain window the diff shows while editing: it starts at the row
+  // currently on top (so opening the editor never moves the view) and runs
+  // far enough to cover the viewport plus the editor slot.
+  const heights = hooks.diffHeights(s, chars);
+  const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
+  const off = hooks.diffScroll.offset().y;
+  const vp = hooks.diffScroll.viewport_size().height;
+  const { from, to, at } = s.editWindowRange(editing.target, off, vp, heights, rowHeight());
+  let acc = 0;
+  for (let i = 0; i < from; i++) acc += hAt(i);
   const rows = [];
-  if (at === -1) rows.push(editRow(t, editing, editEl));
+  if (at === -1 || at < from) rows.push(editRow(t, editing, editEl));
   for (let i = from; i < to; i++) {
     const key = s.rowKey(s.diffRows[i]);
     rows.push(div().id(`w-${key}`).child(diffRow(s, t, s.diffRows[i], i, chars, editing))
       .on_click((_e, cx) => hooks.onDiffClick(key, cx)));
     if (i === at) rows.push(editRow(t, editing, editEl));
   }
+  // Align pixel-for-pixel with the list's current offset: the window's first
+  // row starts a fraction above the viewport top, so shift it back up.
+  if (rows.length) rows[0] = rows[0].mt(-(off - acc));
   return v_flex().relative().h(h).overflow_y_scrollbar().track_scroll(editScroll).children(rows);
 }
 

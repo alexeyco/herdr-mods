@@ -523,6 +523,29 @@ export class ReviewSession {
     this.pane = "diff";
   }
 
+  // The plain window the diff shows while editing: it starts at the row
+  // currently on top (so opening the editor never moves the view) and runs
+  // far enough to cover the viewport plus the editor slot. `at` is the target
+  // row, or -1 when the target is not a visible line (file-level note).
+  editWindowRange(target, off, vp, heights, rowH) {
+    const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
+    const at = this.diffRows.findIndex((r) => {
+      const l = this.rowLine(r);
+      return l && target.file === this.selected
+        && (l.type === "-" ? l.oldLine : l.newLine) === target.line
+        && (l.type === target.type || target.type === " ");
+    });
+    let from = 0;
+    let acc = 0;
+    while (from < this.diffRows.length && acc + hAt(from) <= off) { acc += hAt(from); from++; }
+    const need = (off - acc) + vp + rowH * 2 + 34;
+    let to = from;
+    let sum = 0;
+    while (to < this.diffRows.length && sum < need) { sum += hAt(to); to++; }
+    if (at >= to) to = Math.min(this.diffRows.length, at + 2);
+    return { from, to, at };
+  }
+
   // ----- delivery -----
 
   message() {

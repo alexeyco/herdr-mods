@@ -68,6 +68,7 @@ let focusedImpl = null;
 let sharedStore = {};
 let keysImpl = null;
 let agentsImpl = null;
+let vpHeight = 600;
 const handles = [];
 const pendingTimers = [];
 function flushTimers() {
@@ -117,7 +118,7 @@ const sandbox = {
     },
   },
   Input: { new: element },
-  VirtualListScrollHandle: { new: () => ({ scroll_to_item: (i) => calls.scrolled.push(i) }) },
+  VirtualListScrollHandle: { new: () => ({ scroll_to_item: (i) => calls.scrolled.push(i), offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 800, height: vpHeight }), content_size: () => ({ width: 800, height: 6000 }) }) },
   ScrollHandle: { new: () => ({ scroll_to_item: () => {}, offset: () => ({ x: 0, y: 0 }) }) },
   // herdr
   props: () => viewProps,
@@ -174,6 +175,7 @@ vm.runInContext(
 async function openedView({ draft = null, source = null, focus = null } = {}) {
   sharedStore = { "revue.draft": draft, "revue.source": source };
   focusedImpl = focus;
+  vpHeight = 600;
   keyboard = false;
   calls.closed.length = 0;
   calls.notified.length = 0;
@@ -230,7 +232,6 @@ test("dispatch: A opens the file-level editor at the top of the window", async (
   view.key({ keystroke: "shift-a", modifiers: {} }, cx);
   assert.ok(view.editing);
   assert.equal(view.editing.target.line, 0);
-  assert.equal(view.editWindowRow(), 0);
   view.editState.set_value("whole file note");
   view.editState.handlers.submit({}, cx);
   assert.equal(view.s.diffRows[0].kind, "comment");
@@ -330,7 +331,10 @@ test("dispatch: the editor sits under the green side, not the red with the same 
   view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
   view.key({ keystroke: "a", modifiers: {} }, cx);
   assert.equal(view.editing.target.type, "+");
-  assert.equal(view.editWindowRow(), 2, "editor after the green row (index 1), not the red (index 0)");
+  const range = view.s.editWindowRange(view.editing.target, 0, 600, 21, 21);
+  assert.equal(range.at, 1, "the target is the green row, not the red (index 0)");
+  assert.equal(range.from, 0, "the window starts at the visible top, no recentering");
+  assert.ok(range.to > range.at, "the editor slot fits after the target");
 });
 
 test("dispatch: wrap renders every row without throwing", async () => {
@@ -358,9 +362,51 @@ test("dispatch: ctrl-p flips the pane and reveals its cursor", async () => {
   assert.equal(view.s.pane, "tree");
   view.key({ keystroke: "ctrl-p", modifiers: {} }, cx);
   assert.equal(view.s.pane, "diff");
-  assert.ok(calls.scrolled.length > 0, "cursor revealed in the new pane");
   view.key({ keystroke: "ctrl-p", modifiers: {} }, cx);
   assert.equal(view.s.pane, "tree");
+});
+
+test("dispatch: moving inside the visible area does not scroll", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  calls.scrolled.length = 0;
+  view.key({ keystroke: "down", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls.scrolled.length, 0, "a visible cursor stays put");
+});
+
+test("dispatch: a cursor below the viewport scrolls, keeping a spare row", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  vpHeight = 40;
+  calls.scrolled.length = 0;
+  view.key({ keystroke: "down", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(calls.scrolled.length > 0, "off-screen cursor is revealed");
+});
+
+test("dispatch: opening and cancelling the editor near the bottom never scrolls", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  vpHeight = 40;
+  view.s.diffCursor = view.s.diffRows.length - 1;
+  calls.scrolled.length = 0;
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  flushTimers();
+  assert.equal(calls.scrolled.length, 0, "opening the editor keeps the view");
+  view.key({ keystroke: "escape", modifiers: {} }, cx);
+  assert.equal(calls.scrolled.length, 0, "cancelling keeps the view too");
+});
+
+test("dispatch: leaving a comment does not move the scroll", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  view.editState.set_value("note");
+  calls.scrolled.length = 0;
+  view.editState.handlers.submit({}, cx);
+  assert.equal(calls.scrolled.length, 0, "submit keeps the view where it was");
 });
 
 test("dispatch: Tab is unbound, the window keeps it", async () => {
@@ -567,6 +613,7 @@ const DRAFT_SOURCE = { tab: "t1", space: "s1", agent: "a1", machine: null, root:
 test("dispatch: the pane command from keys.json flips tree and diff", async () => {
   const view = await openedView();
   assert.equal(view.s.pane, "tree");
+  vpHeight = 40;
   view.command("pane");
   assert.equal(view.s.pane, "diff");
   assert.ok(calls.scrolled.length > 0, "the cursor of the new pane is revealed");

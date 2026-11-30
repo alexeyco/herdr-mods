@@ -8,6 +8,7 @@ import { ReviewSession } from "./core/session.js";
 import { DEFAULT_SETTINGS } from "./core/settings.js";
 import { resolveBinding } from "./core/keys.js";
 import { wrappedLines } from "./core/diff.js";
+import { wrapChars } from "./core/layout.js";
 import { createGateway, loadSettings, resolveSource, loadDraft, saveDraft, clearDraft, paneKey, loadSource, saveSource, agentChoices, sourceForChoice } from "./adapters/herdr.js";
 import { followFileIcons } from "./adapters/file-icons.js";
 import * as ui from "./ui/render.js";
@@ -23,6 +24,7 @@ export default class Revue extends View {
     this.editState.on("submit", (_e, cx) => {
       if (this.editing) this.s.annotate(this.editing.target, this.editState.value().trim());
       this.cancelEdit();
+      this.revealDiffCursor();
       this.syncDraft();
       cx.notify();
     });
@@ -252,12 +254,12 @@ export default class Revue extends View {
     const s = this.s;
     const async = (fn) => cx.spawn(async (cx) => { await fn(); cx.notify(); });
     switch (action) {
-      case "down": async(async () => this.reveal(await s.move(1))); break;
-      case "up": async(async () => this.reveal(await s.move(-1))); break;
-      case "page_down": { const p = this.pageRows(); async(async () => this.reveal(await s.move(p))); break; }
-      case "page_up": { const p = this.pageRows(); async(async () => this.reveal(await s.move(-p))); break; }
-      case "home": async(async () => this.reveal(await s.move(-Infinity))); break;
-      case "end": async(async () => this.reveal(await s.move(Infinity))); break;
+      case "down": async(() => this.moveReveal(1)); break;
+      case "up": async(() => this.moveReveal(-1)); break;
+      case "page_down": { const p = this.pageRows(); async(() => this.moveReveal(p)); break; }
+      case "page_up": { const p = this.pageRows(); async(() => this.moveReveal(-p)); break; }
+      case "home": async(() => this.moveReveal(-Infinity)); break;
+      case "end": async(() => this.moveReveal(Infinity)); break;
       case "scroll_left": s.scrollHorizontal(-8); break;
       case "scroll_right": s.scrollHorizontal(8); break;
       case "next_hunk": this.reveal({ pane: "diff", index: s.stepHunk(1) }); break;
@@ -343,7 +345,29 @@ export default class Revue extends View {
   // Bring the cursor of the pane we just switched to on screen.
   revealPane() {
     if (this.s.pane === "tree") this.treeScroll.scroll_to_item(this.s.treeCursor, "center");
-    else this.diffScroll.scroll_to_item(this.s.diffCursor, "center");
+    else this.revealDiffCursor();
+  }
+
+  // Minimal diff scroll: only move when the cursor leaves the visible area,
+  // keeping one spare row below when scrolling down. Recentering on every
+  // keystroke is what made the view jerk; a visible cursor stays put.
+  revealDiffCursor() {
+    const s = this.s;
+    const chars = wrapChars(Math.max(200, this.diffW ?? 900), codeSize(), s.view.lineNumbers);
+    const heights = this.diffHeights(s, chars);
+    const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
+    let top = 0;
+    for (let i = 0; i < s.diffCursor; i++) top += hAt(i);
+    const bottom = top + hAt(s.diffCursor);
+    const off = this.diffScroll.offset().y;
+    const vp = this.diffScroll.viewport_size().height;
+    if (top < off || bottom > off + vp - rowHeight()) this.diffScroll.scroll_to_item(s.diffCursor, "top");
+  }
+
+  async moveReveal(delta) {
+    const pos = await this.s.move(delta);
+    if (pos?.pane === "tree") this.reveal(pos);
+    else this.revealDiffCursor();
   }
 
   // Retry: re-read the snapshot when a source is bound; before that the
@@ -396,22 +420,18 @@ export default class Revue extends View {
     this.editing = { target };
     cx.timer.after(0, (cx) => {
       this.editState.focus();
-      this.editScroll.scroll_to_item(this.editWindowRow());
+      // Reveal the editor slot with the smallest scroll needed: a visible
+      // slot stays put (no jitter), a slot below the fold (last line of a
+      // long file) is brought into view.
+      const s = this.s;
+      const chars = wrapChars(Math.max(200, this.diffW ?? 900), codeSize(), s.view.lineNumbers);
+      const off = this.diffScroll.offset().y;
+      const vp = this.diffScroll.viewport_size().height;
+      const { from, at } = s.editWindowRange(target, off, vp, this.diffHeights(s, chars), rowHeight());
+      const editorIndex = (at === -1 || at < from) ? 0 : at - from + 1;
+      this.editScroll.scroll_to_item(editorIndex);
       cx.notify();
     });
-  }
-
-  // The editor row's index inside the plain window the diff shows while
-  // editing: twenty rows of context above, the editor right under its line.
-  // When the line is not in the window (a folded hunk), the editor leads.
-  editWindowRow() {
-    if (this.editing?.target.line === 0) return 0;
-    const at = this.s.diffRows.findIndex((r) => this.s.rowLine(r)
-      && (this.s.rowLine(r).type === "-" ? this.s.rowLine(r).oldLine : this.s.rowLine(r).newLine) === this.editing?.target.line
-      && (this.s.rowLine(r).type === this.editing?.target.type || this.editing?.target.type === " ")
-      && this.editing?.target.file === this.s.selected);
-    if (at === -1) return 0;
-    return at - Math.max(0, at - 20) + 1;
   }
 
   cancelEdit() {
