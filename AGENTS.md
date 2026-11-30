@@ -8,13 +8,23 @@ Herdr is an agent environment, not an IDE. Keep what helps a person see what nee
 
 ## Structure
 
+Hexagonal: the core is pure, the adapter is the only place that imports `herdr`, the ui only draws.
+
 ```text
 mods/revue/
-  main.js            the View; reads props() to pick what to draw
-  mod.json           { "$schema": "./mod.schema.json", "version", "place", "title" }
+  main.js            the View: focus, scrolls, modals, overlay lifecycle; glue only
+  core/session.js    the review session: all state and operations, no Herdr
+  core/diff.js       unified-diff parsing and full-file contents
+  core/tree.js       the hierarchical file tree
+  core/annotations.js  the annotation store and the delivered message format
+  core/keys.js       the revdiff keymap
+  core/settings.js   defaults, enums and the merge
+  adapters/herdr.js  the gateway: snapshots, contents, delivery, launch reads
+  adapters/git.js    the read-only git runner
+  ui/render.js       every element, as functions of session and theme
+  ui/kit.js          the design kit
+  mod.json           { "$schema": "./mod.schema.json", "version", "place", "title", "overlay", "palette" }
   mod.schema.json    Herdr's fields, and every setting with title, description, type, default
-  settings.js        merges the installed settings over DEFAULT_SETTINGS
-  views/ui.js        the design kit
 tests/               node --test files, with Herdr's API stubbed
 RECIPE.md            how to install the mod, read by the agent that installs it
 sync.sh              copies mods/revue/ into Herdr while you work
@@ -22,8 +32,9 @@ sync.sh              copies mods/revue/ into Herdr while you work
 
 ## Gotchas
 
-- **Some tests glue the mod's files into one scope.** A test that reads the files in its `FILES` list, strips imports and exports, and runs them as one script means a new file goes in that list, in import order, and top-level names must be unique across the mod.
-- **Platform code goes behind the seam.** Shell commands live in `shell/<platform>.js`. A view or action calls the `pick*` helpers from the seam, never `exec("sh", …)` with its own platform check.
+- **Some tests glue the mod's files into one scope.** `tests/revue.test.cjs` reads the files in its `FILES` list (the `core/` modules), strips imports and exports, and runs them as one script with Herdr stubbed. A new pure file goes in that list, in import order, and top-level names must be unique across the mod. The session is tested against a stub gateway, so behavior is proved without Herdr.
+- **The core stays pure.** Nothing under `core/` imports `herdr` or `gpui-kit`; `adapters/` is the only place that talks to Herdr, `ui/` only draws. A behavior change lands in `core/session.js` with a test, not in the View.
+- **Platform code stays platform-neutral.** The mod runs only `git` and `hc` through `exec`, which work the same on macOS, Linux and Windows; there is no shell seam. If a shell command ever becomes necessary, put it behind a `shell/<platform>.js` seam and call `pick*` helpers, never `exec("sh", …)` with a platform check in a view.
 - **Settings live in three places that a test keeps in step:** `mod.schema.json`, the code's `DEFAULT_SETTINGS`, and the README's settings table.
 - **RECIPE.md is read by the agent that installs the mod.** When a change alters what's installed (files, keys, layout blocks), update the RECIPE in the same commit.
 - **A README is documentation.** `README.md` describes the mod for people: install, use, settings, update. When a change alters any of that, update the README in the same commit.

@@ -26,11 +26,13 @@ You need Node.js 24 for the tests and [Herdr Desktop](https://herdr.dev/) to try
 
 ```text
 mods/revue/
-├── main.js            the View; reads props() to pick what to draw
-├── mod.json           { "$schema": "./mod.schema.json", "version", "place", "title" }
-├── mod.schema.json    Herdr's fields, and every setting with title, description, type, default
-├── settings.js        merges the installed settings over DEFAULT_SETTINGS
-└── views/ui.js        the design kit
+├── main.js            the View: focus, scrolls, modals, overlay lifecycle; glue only
+├── core/              pure logic: session.js (state and operations), diff.js, tree.js,
+│                      annotations.js, keys.js, settings.js — no Herdr imports
+├── adapters/          herdr.js (the gateway), git.js (read-only git runner)
+├── ui/                render.js (elements), kit.js (the design kit)
+├── mod.json           { "$schema": "./mod.schema.json", "version", "place", "title", "overlay", "palette" }
+└── mod.schema.json    Herdr's fields, and every setting with title, description, type, default
 tests/                 node --test files, with Herdr's API stubbed
 RECIPE.md              how to install the mod, for the agent that installs it
 sync.sh                copies mods/revue/ into Herdr while you work
