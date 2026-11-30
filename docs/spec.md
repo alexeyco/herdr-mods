@@ -288,6 +288,7 @@ The system SHALL deliver all annotations to the source tab's first agent when th
 
 - **WHEN** the review tab closes with annotations present and the agent alive
 - **THEN** one message in the agreed format is sent and the draft is cleared
+- **AND** the draft is cleared as the send starts, so a teardown mid-send cannot resurrect the notes; a failed send puts them back for the next open
 
 #### Close without annotations
 

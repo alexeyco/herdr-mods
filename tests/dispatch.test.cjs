@@ -237,6 +237,23 @@ test("dispatch: A opens the file-level editor at the top of the window", async (
   assert.ok(view.s.diffRows[0].file);
 });
 
+test("dispatch: close clears the draft before the send settles, so notes never re-send", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
+  let resolveSend;
+  hcImpl = () => new Promise((r) => { resolveSend = r; });
+  const closing = view.close();
+  assert.equal(sharedStore["revue.draft"], null, "cleared while the copy is still alive");
+  resolveSend({ code: 0, stdout: "", stderr: "" });
+  await closing;
+  assert.equal(calls.sent.length, 1);
+  hcImpl = null;
+  const again = await openedView();
+  assert.equal(again.s.annotations.size, 0, "reopen starts empty");
+  await again.close();
+  assert.equal(calls.sent.length, 0, "nothing is sent a second time");
+});
+
 test("dispatch: a failed send on close keeps the draft for the next open", async () => {
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");

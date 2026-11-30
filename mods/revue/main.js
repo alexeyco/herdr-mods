@@ -375,11 +375,15 @@ export default class Revue extends View {
       return;
     }
     if (!this.g.agentAlive(s.source)) return; // the draft keeps the notes for the next open
+    // Clear before the await: the host can tear the copy down mid-send, and
+    // a clear that lands after teardown never persists — the notes would
+    // resurrect and re-send on every open. On failure, put them back.
+    const draft = { source: s.source, state: s.serialize() };
+    clearDraft();
     try {
       await this.g.send(s.source, s.message());
-      clearDraft();
     } catch {
-      // keep the draft: the notes survive for the next open
+      saveDraft(draft);
     }
   }
 
