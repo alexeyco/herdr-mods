@@ -300,6 +300,15 @@ test("dispatch: the review takes the keyboard only after the first layout", asyn
   assert.ok(view.handle.is_focused(), "the post-layout timer takes the keyboard");
 });
 
+test("dispatch: wrap renders every row without throwing", async () => {
+  const view = await openedView();
+  view.s.view.wrap = true;
+  view.render(cx);
+  assert.ok(view.s.diffRows.length > 0);
+  view.s.view.lineNumbers = false;
+  view.render(cx);
+});
+
 test("dispatch: diff heights are one number unwrapped and a cached array wrapped", async () => {
   const view = await openedView();
   assert.equal(typeof view.diffHeights(view.s, 80), "number");

@@ -208,7 +208,7 @@ function editRow(t, editing, editEl) {
 
 // One row's code: gutter, comment lane, coloured runs. `old` marks the
 // deleted side of a change, whose numbers and tint ride the old line.
-function codeCell(s, t, side, old) {
+function codeCell(s, t, side, old, chars) {
   const cs = codeSize();
   const SYNTAX = syntaxColors(t);
   const base = side.type === "+" ? t.ansi2 : side.type === "-" ? t.ansi1 : t.foreground;
@@ -281,7 +281,7 @@ function diffRow(s, t, r, index, chars, editing) {
     .when(cursor, (el) => el.bg(t.selected))
     .when(editTarget, (el) => el.bg(diffTint(t.accent)))
     .when(!cursor && !editTarget, (el) => el.hover((e) => e.bg(t.hover)))
-    .child(codeCell(s, t, r, r.type === "-"));
+    .child(codeCell(s, t, r, r.type === "-", chars));
 }
 
 // The footer: every key the review answers to, in a keycap, clickable.
