@@ -389,6 +389,8 @@ export default class Revue extends View {
       return root.child(div().flex_1().flex().items_center().justify_center().text_color(t.muted).child("Loading…"));
     }
     const hooks = {
+      treeScroll: this.treeScroll,
+      diffScroll: this.diffScroll,
       onFilter: (value, cx) => {
         this.handle.focus();
         if (s.filter === value) return;

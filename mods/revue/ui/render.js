@@ -1,7 +1,7 @@
 // ui/render.js: every element the review draws, as functions of the session
 // and the theme. No state lives here; handlers come in through hooks so the
 // view owns focus, scrolls and modals.
-import { div, list, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar } from "gpui-base";
 import { theme } from "herdr";
 import { BINDINGS } from "../core/keys.js";
@@ -71,6 +71,7 @@ function treePane(s, t, h, hooks, icons) {
           v_virtual_list("revue-tree", s.rows.length, TREE_ROW_H,
             (i) => s.rows[i].node.path,
             (range) => s.rows.slice(range.start, range.end).map(({ node, depth }, k) => treeRow(s, t, node, depth, range.start + k, icons)))
+            .track_scroll(hooks.treeScroll)
             .on_item_click(hooks.onTreeClick),
         )
         .child(Scrollbar.vertical("revue-tree").absolute().inset_0()),
@@ -126,10 +127,11 @@ function diffPane(s, t, h, hooks, icons, editing, editEl, size, editScroll) {
   const paneW = Math.max(200, (size?.width ?? 900) - TREE_W - 1);
   const cellW = paneW - (cs * 5.6 + cs + 16);
   const chars = Math.max(20, Math.floor(cellW / (cs * CHAR_W)));
-  const listEl = s.view.wrap
-    ? list("revue-diff", count, (i) => `r${i}`, (i) => diffRow(s, t, s.diffRows[i], i, chars, editing))
-    : v_virtual_list("revue-diff", count, s.diffRows.map((r) => rowHeightFor(s, r, chars)), (i) => `r${i}`,
-        (range) => s.diffRows.slice(range.start, range.end).map((r, k) => diffRow(s, t, r, range.start + k, chars, editing)));
+  // One virtual list in both modes: the per-row size array carries wrapped
+  // heights, and the scroll handle can reveal the cursor in either.
+  const listEl = v_virtual_list("revue-diff", count, s.diffRows.map((r) => rowHeightFor(s, r, chars)), (i) => `r${i}`,
+    (range) => s.diffRows.slice(range.start, range.end).map((r, k) => diffRow(s, t, r, range.start + k, chars, editing)))
+    .track_scroll(hooks.diffScroll);
   return v_flex().flex_1().min_w(0).h(h)
     .font_family(codeFont())
     .text_size(codeSize())
