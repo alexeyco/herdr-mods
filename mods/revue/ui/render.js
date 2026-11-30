@@ -8,7 +8,7 @@ import { syntaxColors } from "../core/syntax.js";
 import { wrapRuns } from "../core/diff.js";
 import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor } from "../core/layout.js";
 import {
-  TREE_ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
+  TREE_ROW_H, ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
   row, badge, segment, segmentIcon, keycap, popupPanel, scrim, popupTitle, hint, commentIcon, button,
   diffTint, tint, Chevron, FileIcon,
 } from "./kit.js";
@@ -324,20 +324,37 @@ function hintKeys(pairs, t) {
 // The panel's height is content-driven (max_h only caps it), so the body
 // sizes itself and caps its own height: flex_1 here would collapse it to
 // zero, a flex basis of 0 contributes nothing to an auto-height parent.
-function popupBody(id) {
-  return v_flex().id(id).max_h(380).gap(4).overflow_y_scrollbar();
+// The body a popup scrolls: a definite-height region (at most twelve rows)
+// built on the virtual list, the component that demonstrably scrolls in this
+// host, plus a Scrollbar matched by id. Clicks arrive via on_item_click.
+function popupList(id, count, rowH, keyFn, renderFn, handle, onClick) {
+  const n = Math.max(1, Math.min(count, 12));
+  return v_flex().relative().h(n * rowH)
+    .child(v_virtual_list(id, count, rowH, keyFn, renderFn).track_scroll(handle).on_item_click(onClick))
+    .child(Scrollbar.vertical(id).absolute().inset_0());
 }
 
-export function modal(m, s, t, actions) {
+// A plain definite-height body for short content that never scrolls.
+function popupScroll(id, count, kids) {
+  const n = Math.max(1, Math.min(count ?? 12, 12));
+  return v_flex().relative().h(n * ROW_H + (n - 1) * 4)
+    .child(v_flex().id(id).size_full().gap(4).overflow_y_scroll().children(kids))
+    .child(Scrollbar.vertical(id).absolute().inset_0());
+}
+
+export function modal(m, s, t, actions, scrolls) {
   if (m.kind === "agents") {
     const choices = m.choices ?? [];
     return scrim().child(popupPanel(520)
       .child(popupTitle("Choose the agent to review"))
-      .child(popupBody("revue-agents").children(choices.map((c, i) =>
-        row(`agent-${c.address}`, i === m.cursor)
-          .hover((el) => el.bg(t.hover))
-          .on_click((_e, cx) => actions.choose(i, cx))
-          .child(div().flex_1().truncate().child(c.label)))))
+      .child(popupList("revue-agents", choices.length, ROW_H, (i) => `agent-${i}`,
+        (range) => choices.slice(range.start, range.end).map((c, k) => {
+          const i = range.start + k;
+          return row(`agent-${i}`, i === m.cursor)
+            .hover((el) => el.bg(t.hover))
+            .child(div().flex_1().truncate().child(c.label));
+        }),
+        scrolls.agents, (i, cx) => actions.choose(i, cx)))
       .child(h_flex().flex_none().justify_end().gap(8).items_center()
         .child(hintKeys([["↑↓", "choose"], ["Enter", "review"]], t))));
   }
@@ -345,15 +362,17 @@ export function modal(m, s, t, actions) {
     const entries = s.annotations.list();
     return scrim().child(popupPanel(640)
       .child(popupTitle(`Annotations (${entries.length})`))
-      .child(popupBody("revue-annotations").children(entries.map((a, i) =>
-        row(`ann-${i}`, i === m.cursor)
-          .hover((el) => el.bg(t.hover))
-          .on_click((_e, cx) => actions.jump(i, cx))
-          .child(div().flex_1().truncate().child(a.line ? `${a.file}:${a.line}` : a.file))
-          .child(div().w(240).truncate().text_color(t.muted).child(a.text)))))
+      .child(popupList("revue-annotations", entries.length, ROW_H, (i) => `ann-${i}`,
+        (range) => entries.slice(range.start, range.end).map((a, k) => {
+          const i = range.start + k;
+          return row(`ann-${i}`, i === m.cursor)
+            .hover((el) => el.bg(t.hover))
+            .child(div().flex_1().truncate().child(a.line ? `${a.file}:${a.line}` : a.file))
+            .child(div().w(240).truncate().text_color(t.muted).child(a.text));
+        }),
+        scrolls.list, (i, cx) => actions.jump(i, cx)))
       .child(h_flex().flex_none().justify_end().gap(8).items_center()
-        .child(hintKeys([["↑↓", "choose"], ["Enter", "jump"]], t))
-        .child(button("list-close", "Close", "raised", (_e, cx) => actions.no(cx)))));
+        .child(hintKeys([["↑↓", "choose"], ["Enter", "jump"], ["Esc", "close"]], t))));
   }
   if (m.kind === "info") {
     const lines = [
@@ -365,7 +384,7 @@ export function modal(m, s, t, actions) {
     ];
     return scrim().child(popupPanel(520)
       .child(popupTitle("Review info"))
-      .child(popupBody("revue-info").children(lines.map((l) => div().text_color(t.muted).child(l))))
+      .child(popupScroll("revue-info", lines.length, lines.map((l) => div().text_color(t.muted).child(l))))
       .child(h_flex().flex_none().justify_end().gap(8).items_center()
         .child(hintKeys([["Enter", "close"], ["Esc", "close"]], t))
         .child(button("info-close", "Close", "raised", (_e, cx) => actions.no(cx)))));

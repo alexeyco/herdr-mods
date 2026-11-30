@@ -157,7 +157,8 @@ The system SHALL list, navigate, and delete annotations.
 - **WHEN** the user presses `@`
 - **THEN** a popup lists every annotation; `↑`/`↓` chooses one and `Enter` jumps to it; a click jumps to the clicked annotation directly
 - **AND** the jumped line is revealed in the diff, and the keyboard returns to the review
-- **AND** the list scrolls inside the popup when it outgrows it
+- **AND** the list shows at most twelve rows and scrolls inside the popup beyond that
+- **AND** `Esc` closes the list — there is no Close button; the hint row names `Esc`
 
 #### Next and previous annotation
 

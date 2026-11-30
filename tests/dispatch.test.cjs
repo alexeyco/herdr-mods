@@ -435,6 +435,16 @@ test("dispatch: Enter in the annotations list jumps to the line and reveals it",
   assert.ok(view.handle.is_focused(), "the keyboard returns to the review");
 });
 
+test("dispatch: Esc closes the annotation list", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
+  view.key({ keystroke: "shift-2", key_char: "@", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "list");
+  view.key({ keystroke: "escape", modifiers: {} }, cx);
+  assert.equal(view.modal, null);
+  assert.deepEqual(calls.closed, [], "the review itself stays");
+});
+
 test("dispatch: opening another file closes a stale comment editor", async () => {
   const view = await openedView();
   view.s.pane = "diff";

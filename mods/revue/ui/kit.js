@@ -27,6 +27,7 @@ export function row(id, selected) {
   return h_flex()
     .id(id)
     .h(ROW_H)
+    .flex_none()
     .px(8)
     .gap(6)
     .items_center()

@@ -33,6 +33,8 @@ export default class Revue extends View {
     this.treeScroll = VirtualListScrollHandle.new();
     this.diffScroll = VirtualListScrollHandle.new();
     this.editScroll = ScrollHandle.new();
+    this.listScroll = VirtualListScrollHandle.new();
+    this.agentsScroll = VirtualListScrollHandle.new();
     if (checking()) {
       this.s.loading = false;
       return;
@@ -209,6 +211,7 @@ export default class Revue extends View {
         const choice = choices[m.cursor];
         cx.spawn(async (cx) => { await this.bindSource(choice, cx); });
       }
+      this.agentsScroll.scroll_to_item(m.cursor);
     } else if (m.kind === "list") {
       const entries = this.s.annotations.list();
       if (e.keystroke === "down") m.cursor = Math.min(entries.length - 1, m.cursor + 1);
@@ -221,6 +224,7 @@ export default class Revue extends View {
           cx.notify();
         });
       }
+      this.listScroll.scroll_to_item(m.cursor);
     } else if (e.keystroke === "enter") {
       if (m.kind === "info") this.closeModal();
       else if (m.kind === "confirm") this.confirmYes(cx);
@@ -549,6 +553,6 @@ export default class Revue extends View {
           if (!c) return;
           cx.spawn(async (cx) => { await this.bindSource(c, cx); });
         },
-      })));
+      }, { list: this.listScroll, agents: this.agentsScroll })));
   }
 }
