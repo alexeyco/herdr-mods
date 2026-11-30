@@ -426,7 +426,7 @@ test("session: marking reviewed while hidden removes the file at once", async ()
 
 test("syntax: own lexer kinds, carried block and template state", () => {
   assert.equal(languageOf("a/b.js"), "js");
-  assert.equal(languageOf("x.unknown"), null);
+  assert.equal(languageOf("x.unknown"), "generic");
   assert.deepEqual(tokenizeLine("const x = 1;", "js").runs.map((r) => r.kind), ["keyword", null, "number", null]);
   assert.deepEqual(tokenizeLine('let s = "hi";', "js").runs.map((r) => r.kind), ["keyword", null, "string", null]);
   assert.deepEqual(tokenizeLine("// note", "js").runs.map((r) => r.kind), ["comment"]);
@@ -466,4 +466,30 @@ test("session: Space in the diff marks reviewed and advances", async () => {
   assert.equal(s.selected, "src/app.js");
   await s.stepFile(1);
   assert.equal(s.selected, "src/app.js", "no next file: stay");
+});
+
+test("syntax: yaml keys, comments and scalars highlight", () => {
+  const runs = tokenizeLine("name: revue  # the mod", "yaml").runs;
+  assert.equal(runs[0].kind, "key");
+  assert.equal(runs[0].text, "name");
+  assert.ok(runs.some((r) => r.kind === "comment"));
+  const bools = tokenizeLine("enabled: true", "yaml").runs;
+  assert.ok(bools.some((r) => r.kind === "keyword" && r.text === "true"));
+  const num = tokenizeLine("count: 42", "yaml").runs;
+  assert.ok(num.some((r) => r.kind === "number"));
+});
+
+test("syntax: every file gets a lexer, unknown extensions fall back", () => {
+  assert.equal(languageOf("a.yaml"), "yaml");
+  assert.equal(languageOf("a.yml"), "yaml");
+  assert.equal(languageOf("a.json"), "json");
+  assert.equal(languageOf("a.sql"), "sql");
+  assert.equal(languageOf("a.unknownext"), "generic");
+  assert.equal(languageOf("LICENSE"), "generic");
+  const runs = tokenizeLine('x = "hi" # note', "generic").runs;
+  assert.ok(runs.some((r) => r.kind === "string"));
+  assert.ok(runs.some((r) => r.kind === "comment"));
+  const sql = tokenizeLine("select * from t -- note", "sql").runs;
+  assert.equal(sql[0].kind, "keyword");
+  assert.ok(sql.some((r) => r.kind === "comment"));
 });

@@ -84,7 +84,7 @@ The system SHALL show a hierarchical directory tree with collapsible folders, re
 
 ### Diff view
 
-The system SHALL render the selected file with full-file context and syntax highlighting, the line type (`+`, `-`, context) carried by a background tint, with two narrow line-number gutters (old and new, blank on the side a line does not exist); the gutter of a changed side carries a stronger tint and coloured numbers, the other stays dim. A cursor line and the comment icon mark annotated lines. Code uses the person's terminal font and size, rows at 1.5x the code size and gutters at 3.5x. Each column carries a sub-header: the left holds the filter switcher, the right the file's icon and name plus the Wrap switcher. No `+`/`-` glyphs and no `@@` hunk headers are drawn.
+The system SHALL render the selected file with full-file context and syntax highlighting for every file type (known language families use their keywords and comment styles, anything else a generic lexer), the line type (`+`, `-`, context) carried by a background tint, with two narrow line-number gutters (old and new, blank on the side a line does not exist); the gutter of a changed side carries a stronger tint and coloured numbers, the other stays dim. A cursor line and the comment icon mark annotated lines. Code uses the person's terminal font and size, rows at 1.5x the code size and gutters at 3.5x. Each column carries a sub-header: the left holds the filter switcher, the right the file's icon and name plus the Wrap switcher. No `+`/`-` glyphs and no `@@` hunk headers are drawn.
 
 #### Inline comments
 
