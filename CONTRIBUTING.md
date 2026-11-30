@@ -10,7 +10,7 @@ Herdr is a place to direct agents, not an editor. A feature earns its place when
 
 The mod also has to:
 
-- **Look like Herdr.** Draw with `mods/revue/views/ui.js`, whose sizes, radii, type and colours are measured from Herdr's own mods. A new size or colour needs a reason in the PR.
+- **Look like Herdr.** Draw with `mods/revue/ui/kit.js`, whose sizes, radii, type and colours are measured from Herdr's own mods. A new size or colour needs a reason in the PR.
 - **Stay on Herdr's mod API.** No patching Herdr's shipped mods, and no reaching into another mod's folder; mods talk through `shared()` keys.
 - **Keep the tooling plain.** Tests are `node --test` with no packages. No global installs.
 
@@ -39,7 +39,7 @@ sync.sh                copies mods/revue/ into Herdr while you work
 ```
 
 - **Settings** are described once in `mod.schema.json`, with their defaults in the code's `DEFAULT_SETTINGS`. A test checks the schema, `mod.json` and defaults against each other, and the README's settings table is kept in step.
-- **Platform code** goes behind the mod's platform seam, never in a view. Each platform's shell commands are one object in `shell/<platform>.js` (`posix.js` holds what macOS and Linux share), and the seam only picks one. To support a platform, add its file and its entry in `PLATFORMS`. A label or a key that differs per platform may check `window().platform` where it's drawn.
+- **Platform code stays platform-neutral.** The mod runs only `git` and `hc` through `exec`, which work the same on macOS, Linux and Windows; there is no shell seam today. If a shell command ever becomes necessary, put it behind a `shell/<platform>.js` seam and call `pick*` helpers — never `exec("sh", …)` with a platform check in a view. A label or a key that differs per platform may check `window().platform` where it's drawn.
 - **Block `props`** choose what the mod draws, so one mod can fill several blocks. Give the block a `props` value for each thing it can draw, and let layouts choose.
 
 ## Test

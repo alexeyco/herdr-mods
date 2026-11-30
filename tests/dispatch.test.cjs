@@ -9,7 +9,7 @@ const vm = require("node:vm");
 
 const MOD = path.join(__dirname, "..", "mods", "revue");
 const FILES = [
-  "core/settings.js", "core/diff.js", "core/tree.js", "core/annotations.js",
+  "core/settings.js", "core/diff.js", "core/layout.js", "core/tree.js", "core/annotations.js",
   "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js",
   "adapters/git.js", "adapters/file-icons.js", "adapters/herdr.js",
   "ui/kit.js", "ui/render.js", "main.js",
@@ -41,6 +41,10 @@ function element() {
           if (args[0]) args[1](proxy);
           return proxy;
         }
+        if (k === "track_focus") {
+          args[0].tracked = true;
+          return proxy;
+        }
         return proxy;
       };
     },
@@ -51,19 +55,43 @@ function element() {
 
 const calls = { closed: [], notified: [], sent: [], scrolled: [] };
 let keyboard = false;
+let focusCalls = 0;
+const handles = [];
+const pendingTimers = [];
+function flushTimers() {
+  while (pendingTimers.length) pendingTimers.shift()(cx);
+}
+// Tests override these to drive failures and holds; null is the happy path.
+let execImpl = null;
+let hcImpl = null;
 const cx = {
-  focus_handle: () => ({ focus: () => { keyboard = true; }, is_focused: () => keyboard, release: () => true }),
+  focus_handle: () => {
+    const h = {
+      focused: false,
+      tracked: false,
+      focus: () => {
+        // The host ignores focus() until an element tracks the handle:
+        // focusing before the first render is a no-op, not an error.
+        if (!h.tracked) return;
+        handles.forEach((x) => { x.focused = false; }); h.focused = true; keyboard = true; focusCalls++;
+      },
+      is_focused: () => h.focused,
+      release: () => true,
+    };
+    handles.push(h);
+    return h;
+  },
   spawn: (fn) => Promise.resolve(fn(cx)),
-  timer: { after: (ms, fn) => fn(cx), every: () => {} },
+  timer: { after: (ms, fn) => { pendingTimers.push(fn); return pendingTimers.length; }, every: () => {} },
   notify: () => calls.notified.push(1),
   stop_propagation: () => {},
 };
-const inputStates = [];
 const sandbox = {
   console,
   // gpui-kit / gpui-base
   View: class View {},
   div: element, h_flex: element, v_flex: element, list: element, v_virtual_list: element,
+  h_resizable: element, resizable_panel: element,
   Scrollbar: { vertical: element }, svg: element, image: element,
   InputState: {
     new: (opts) => {
@@ -73,7 +101,6 @@ const sandbox = {
         focus: () => { keyboard = true; }, blur: () => {}, release: () => true,
         value: () => st._v, set_value: (v) => { st._v = v; },
       };
-      inputStates.push(st);
       return st;
     },
   },
@@ -89,20 +116,36 @@ const sandbox = {
   agents: () => [{ address: "a1", tab: "t1" }],
   spaces: () => [{ id: "s1", machine: null, folder: "/repo", tabs: [] }],
   panes: () => [],
-  exec: async () => ({ code: 0, stdout: SAMPLE, stderr: "" }),
+  exec: async (cmd, args) => {
+    if (execImpl) return execImpl(cmd, args);
+    const a = args ?? [];
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+    if (a.includes("ls-files")) return { code: 0, stdout: "", stderr: "" };
+    return { code: 0, stdout: SAMPLE, stderr: "" };
+  },
   readTextFile: async () => null,
   appHome: () => "/tmp/herdr-app",
   watchFolder: async () => [],
-  hc: async (args) => { calls.sent.push(args); return { code: 0, stdout: "", stderr: "" }; },
+  hc: async (args) => {
+    calls.sent.push(args);
+    return hcImpl ? hcImpl(args) : { code: 0, stdout: "", stderr: "" };
+  },
   notify: (n) => calls.notified.push(n),
   closeOverlay: (id) => calls.closed.push(id),
   run: () => {},
   shared: () => null,
   nextCommand: () => new Promise(() => {}),
-  setShared: () => {},
 };
 vm.createContext(sandbox);
-vm.runInContext(source + "\n;const ui = { header, body, statusBar, modal };\n;globalThis.Revue = Revue;", sandbox, { filename: "revue-dispatch.js" });
+vm.runInContext(
+  source
+  + "\n;const ui = { header, body, statusBar, modal, errorPanel };"
+  + "\n;globalThis.Revue = Revue;"
+  + "\n;globalThis.__git = { readFile, loadDiff, currentBranch, untrackedFiles, trackedFiles, resolveRoot };",
+  sandbox,
+  { filename: "revue-dispatch.js" },
+);
 
 async function openedView() {
   calls.closed.length = 0;
@@ -112,6 +155,8 @@ async function openedView() {
   const view = new sandbox.Revue();
   view.init({}, cx);
   await view.start(cx);
+  view.render(cx);
+  flushTimers();
   return view;
 }
 
@@ -163,13 +208,29 @@ test("dispatch: q with annotations sends one message then closes", async () => {
   assert.ok(calls.closed.includes("ov1"));
 });
 
+test("dispatch: a second q while sending does not send twice", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
+  let resolveSend;
+  hcImpl = () => new Promise((r) => { resolveSend = r; });
+  view.key({ keystroke: "q", modifiers: {} }, cx);
+  assert.equal(view.sending, true);
+  view.key({ keystroke: "q", modifiers: {} }, cx);
+  view.key({ keystroke: "shift-r", modifiers: {} }, cx);
+  assert.equal(calls.sent.length, 1);
+  assert.equal(view.modal, null, "reload waits too");
+  resolveSend({ code: 0, stdout: "", stderr: "" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.sending, false);
+  assert.ok(calls.closed.includes("ov1"));
+  hcImpl = null;
+});
+
 test("dispatch: every modal kind renders without a window", async () => {
   const view = await openedView();
   const kinds = [
-    () => { view.modal = { kind: "picker", state: sandbox.InputState.new({}) }; },
     () => { view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note"); view.modal = { kind: "list", cursor: 0 }; },
     () => { view.modal = { kind: "info" }; },
-    () => { view.modal = { kind: "help" }; },
     () => { view.modal = { kind: "confirm", text: "Discard 1 comment(s)?", action: "discard" }; },
   ];
   for (const set of kinds) {
@@ -177,6 +238,9 @@ test("dispatch: every modal kind renders without a window", async () => {
     view.render(cx);
   }
   view.modal = null;
+  view.s.error = "boom";
+  view.render(cx);
+  view.s.error = null;
   view.render(cx);
 });
 
@@ -194,24 +258,140 @@ test("dispatch: Esc cancels only the inline editor, never the review", async () 
   assert.equal(view.s.annotations.size, 0);
 });
 
-test("dispatch: Tab flips the pane and reveals its cursor", async () => {
+test("dispatch: the review takes the keyboard only after the first layout", async () => {
+  const view = new sandbox.Revue();
+  view.init({}, cx);
+  await view.start(cx);
+  assert.equal(view.handle.is_focused(), false, "focus before any render is a no-op");
+  view.render(cx);
+  flushTimers();
+  assert.ok(view.handle.is_focused(), "the post-layout timer takes the keyboard");
+});
+
+test("dispatch: diff heights are one number unwrapped and a cached array wrapped", async () => {
+  const view = await openedView();
+  assert.equal(typeof view.diffHeights(view.s, 80), "number");
+  view.s.view.wrap = true;
+  const a = view.diffHeights(view.s, 80);
+  assert.ok(Array.isArray(a));
+  assert.equal(a.length, view.s.diffRows.length);
+  assert.equal(view.diffHeights(view.s, 80), a, "same rows and width: the cached array");
+  assert.notEqual(view.diffHeights(view.s, 40), a, "a new width remeasures");
+});
+
+test("dispatch: ctrl-p flips the pane and reveals its cursor", async () => {
   const view = await openedView();
   assert.equal(view.s.pane, "tree");
-  view.key({ keystroke: "tab", modifiers: {} }, cx);
+  view.key({ keystroke: "ctrl-p", modifiers: {} }, cx);
   assert.equal(view.s.pane, "diff");
   assert.ok(calls.scrolled.length > 0, "cursor revealed in the new pane");
+  view.key({ keystroke: "ctrl-p", modifiers: {} }, cx);
+  assert.equal(view.s.pane, "tree");
+});
+
+test("dispatch: Tab is unbound, the window keeps it", async () => {
+  const view = await openedView();
   view.key({ keystroke: "tab", modifiers: {} }, cx);
   assert.equal(view.s.pane, "tree");
 });
 
-test("dispatch: Esc is inert in popups and at top level", async () => {
+test("dispatch: Esc closes the mod's popups but never the review", async () => {
   const view = await openedView();
-  view.key({ keystroke: "?", key_char: "?", modifiers: {} }, cx);
-  assert.equal(view.modal?.kind, "help");
+  view.key({ keystroke: "i", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "info");
   view.render(cx);
   view.key({ keystroke: "escape", modifiers: {} }, cx);
-  assert.equal(view.modal?.kind, "help", "Esc does not close popups");
-  view.closeModal();
+  assert.equal(view.modal, null, "Esc closes the popup");
+  assert.deepEqual(calls.closed, [], "the review stays open");
   view.key({ keystroke: "escape", modifiers: {} }, cx);
-  assert.deepEqual(calls.closed, [], "Esc never closes the review");
+  assert.deepEqual(calls.closed, [], "top-level Esc is inert");
+});
+
+test("dispatch: Esc cancels the discard confirmation, annotations survive", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "keep");
+  view.key({ keystroke: "shift-q", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "confirm");
+  view.key({ keystroke: "escape", modifiers: {} }, cx);
+  assert.equal(view.modal, null);
+  assert.equal(view.s.annotations.size, 1);
+  assert.deepEqual(calls.closed, []);
+});
+
+test("dispatch: Enter confirms the discard and closes", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "gone");
+  view.key({ keystroke: "shift-q", modifiers: {} }, cx);
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  assert.equal(view.s.annotations.size, 0);
+  assert.deepEqual(calls.closed, ["ov1"]);
+  assert.equal(calls.sent.length, 0, "nothing is sent");
+});
+
+test("dispatch: the focus command takes the keyboard only from elsewhere", async () => {
+  const view = await openedView();
+  keyboard = false;
+  view.handle.focused = false;
+  const before = focusCalls;
+  view.command("focus");
+  assert.ok(view.handle.is_focused(), "pane.go's focus command is answered");
+  assert.equal(focusCalls, before + 1);
+  view.command("focus");
+  assert.equal(focusCalls, before + 1, "an already focused handle is not re-focused: no focus feedback loop");
+});
+
+test("dispatch: shift-p is unbound, the picker is gone", async () => {
+  const view = await openedView();
+  view.key({ keystroke: "shift-p", modifiers: {} }, cx);
+  assert.equal(view.modal, null);
+});
+
+test("dispatch: a failed snapshot shows the error panel, Enter retries", async () => {
+  execImpl = (cmd, args) => {
+    const a = args ?? [];
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    throw new Error("git diff failed");
+  };
+  const view = await openedView();
+  assert.ok(view.s.error, "the failure is reported, not stranded on Loading");
+  assert.equal(view.s.loading, false);
+  view.render(cx);
+  execImpl = null;
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.s.error, null);
+  assert.equal(view.s.selected, "a.js");
+});
+
+test("dispatch: leaving the error panel with annotations asks first", async () => {
+  execImpl = (cmd, args) => {
+    const a = args ?? [];
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    throw new Error("git diff failed");
+  };
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "worth keeping");
+  view.key({ keystroke: "q", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "confirm", "q does not drop annotations silently");
+  assert.deepEqual(calls.closed, []);
+  view.key({ keystroke: "escape", modifiers: {} }, cx);
+  assert.equal(view.modal, null);
+  assert.equal(view.s.annotations.size, 1);
+  view.key({ keystroke: "q", modifiers: {} }, cx);
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  assert.deepEqual(calls.closed, ["ov1"]);
+  assert.equal(view.s.annotations.size, 0);
+  execImpl = null;
+});
+
+test("git: a failed or oversized read throws instead of returning empty output", async () => {
+  const { readFile, loadDiff } = sandbox.__git;
+  await assert.rejects(() => readFile("/repo", "big.bin", null), /1 MiB/);
+  execImpl = () => ({ code: 1, stdout: "", stderr: "fatal: not a git repository" });
+  await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /not a git repository/);
+  execImpl = () => ({ code: 0, stdout: "x".repeat(8 * 1024 * 1024), stderr: "" });
+  await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /8 MiB/);
+  execImpl = null;
 });

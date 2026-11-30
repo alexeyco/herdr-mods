@@ -7,10 +7,11 @@ import { props, theme, checking, nextCommand } from "herdr";
 import { ReviewSession } from "./core/session.js";
 import { DEFAULT_SETTINGS } from "./core/settings.js";
 import { resolveBinding } from "./core/keys.js";
+import { wrappedLines } from "./core/diff.js";
 import { createGateway, loadSettings, resolveSource } from "./adapters/herdr.js";
 import { followFileIcons } from "./adapters/file-icons.js";
 import * as ui from "./ui/render.js";
-import { RADIUS } from "./ui/kit.js";
+import { RADIUS, codeSize, rowHeight } from "./ui/kit.js";
 
 export default class Revue extends View {
   init(given, cx) {
@@ -19,16 +20,16 @@ export default class Revue extends View {
     this.s = new ReviewSession(this.g);
     this.modal = null;
     this.editing = null;
+    this.sending = false;
     this.editState = InputState.new({ placeholder: "Comment…" });
     this.editState.on("submit", (_e, cx) => {
-      if (this.editing) {
-        this.s.annotate(this.editing.target, this.editState.value().trim());
-        this.s.buildDiffRows();
-      }
+      if (this.editing) this.s.annotate(this.editing.target, this.editState.value().trim());
       this.cancelEdit();
       cx.notify();
     });
     this.size = null;
+    this.diffW = null;
+    this.heightsCache = null;
     this.handle = cx.focus_handle();
     this.treeScroll = VirtualListScrollHandle.new();
     this.diffScroll = VirtualListScrollHandle.new();
@@ -41,19 +42,24 @@ export default class Revue extends View {
       await this.start(cx);
       cx.notify();
     });
-    // Tab is bound in keys.json mod:revue: the window's focus traversal would
-    // otherwise eat it before our handler; the command path flips the pane.
+    // "focus" arrives when pane.go moves onto this copy (focusable: true),
+    // and again when a popup over it closes: take the keyboard back.
     cx.spawn(async (cx) => {
       for (;;) {
-        const command = await nextCommand();
-        if (command === "pane") {
-          this.s.pane = this.s.pane === "tree" ? "diff" : "tree";
-          this.revealPane();
-        }
+        const c = await nextCommand();
+        this.command(c);
         cx.notify();
       }
     });
     followFileIcons(this, cx);
+  }
+
+  command(command) {
+    if (command === "focus" && !this.handle.is_focused()) {
+      // Only take the keyboard when it is elsewhere: focusing an already
+      // focused handle could feed Herdr another "focus" and spin the loop.
+      this.handle.focus();
+    }
   }
 
   async start(cx) {
@@ -66,13 +72,45 @@ export default class Revue extends View {
       return;
     }
     await this.s.open(source, settings.filter);
-    this.handle.focus();
+    this.warnSnapshot();
+    // Focus after the first layout: a handle no element tracks yet ignores
+    // focus(), and the review would never hear a key (q, Tab, all of them).
+    cx.timer.after(0, (cx) => {
+      this.handle.focus();
+      cx.notify();
+    });
+  }
+
+  // A snapshot read can fail (git missing, a remote machine unreachable) or
+  // leave files behind: say so instead of stranding the person on Loading.
+  warnSnapshot() {
+    const s = this.s;
+    if (s.lostFiles.length) {
+      this.g.warn(`Annotations on ${s.lostFiles.length} file(s) no longer in the diff: ${s.lostFiles.join(", ")}. They are kept, but their lines can no longer be quoted.`);
+    }
+    if (s.unreadable.size) {
+      this.g.warn(`${s.unreadable.size} file(s) could not be read — missing, or over Herdr's 1 MiB read limit.`);
+    }
   }
 
   // ----- keyboard -----
 
   key(e, cx) {
     if (this.modal) return this.modalKey(e, cx);
+    if (this.s.error) {
+      if (e.keystroke === "escape") {
+        cx.stop_propagation();
+        return;
+      }
+      if (e.keystroke === "enter") {
+        cx.stop_propagation();
+        this.reload(cx);
+      } else if (e.keystroke === "q") {
+        cx.stop_propagation();
+        this.closeOrConfirm(cx);
+      }
+      return;
+    }
     // While the inline editor is open the keyboard belongs to its input:
     // the review keymap must not steal printable keys from the comment.
     if (this.editing) {
@@ -84,13 +122,10 @@ export default class Revue extends View {
       return;
     }
     if (e.keystroke === "escape") {
-      // Herdr would close the overlay natively and drop the annotations;
-      // leaving is q or Q only, as in revdiff. Esc cancels an open edit.
+      // Top-level Esc stays inert: Herdr would close the overlay natively
+      // and drop the annotations; leaving is q or Q only.
+      // The mod's own popups do close with Esc (modalKey), safely stopped.
       cx.stop_propagation();
-      if (this.editing) {
-        this.cancelEdit();
-        cx.notify();
-      }
       return;
     }
     if (e.keystroke === "enter") {
@@ -114,13 +149,15 @@ export default class Revue extends View {
 
   modalKey(e, cx) {
     const m = this.modal;
-    // Esc is inert everywhere in the review: stopped here so Herdr's native
-    // dialog dismissal never sees it. Popups close with their buttons/Enter.
+    // Esc closes the mod's own popups. It is stopped here so Herdr's native
+    // dismissal never sees it: the review and its annotations stay safe.
     if (e.keystroke === "escape") {
       cx.stop_propagation();
+      this.closeModal();
+      cx.notify();
       return;
     }
-    if (e.keystroke === "enter" && (m.kind === "info" || m.kind === "help")) {
+    if (e.keystroke === "enter" && m.kind === "info") {
       cx.stop_propagation();
       this.closeModal();
       cx.notify();
@@ -147,6 +184,7 @@ export default class Revue extends View {
       } else return;
       cx.stop_propagation();
       cx.notify();
+      return;
     }
   }
 
@@ -156,12 +194,23 @@ export default class Revue extends View {
     this.handle.focus();
   }
 
+  // Leaving with annotations always asks first — including from the error
+  // panel, where a retry failed but the comments are still worth keeping.
+  closeOrConfirm(cx) {
+    if (this.s.annotations.size) {
+      this.modal = { kind: "confirm", text: `Discard ${this.s.annotations.size} comment(s)?`, action: "discard" };
+      cx.notify();
+    } else {
+      this.g.close(this.p.overlay);
+    }
+  }
+
   confirmYes(cx) {
     const m = this.modal;
     this.modal = null;
     if (m.action === "reload") this.reload(cx);
     else {
-      this.s.annotations.map.clear();
+      this.s.discardAnnotations();
       this.g.close(this.p.overlay);
     }
     cx.notify();
@@ -170,6 +219,8 @@ export default class Revue extends View {
   // ----- actions -----
 
   act(action, cx) {
+    // One delivery at a time: q, Q and R wait until the send settles.
+    if (this.sending && (action === "quit" || action === "discard_quit" || action === "reload")) return;
     const s = this.s;
     const reveal = (pos) => {
       if (pos?.pane === "tree") this.treeScroll.scroll_to_item(pos.index, "center");
@@ -181,18 +232,13 @@ export default class Revue extends View {
       case "up": async(async () => reveal(await s.move(-1))); break;
       case "page_down": async(async () => reveal(await s.move(20))); break;
       case "page_up": async(async () => reveal(await s.move(-20))); break;
-      case "half_page_down": async(async () => reveal(await s.move(10))); break;
-      case "half_page_up": async(async () => reveal(await s.move(-10))); break;
       case "home": async(async () => reveal(await s.move(-Infinity))); break;
       case "end": async(async () => reveal(await s.move(Infinity))); break;
       case "scroll_left": s.scrollHorizontal(-8); break;
       case "scroll_right": s.scrollHorizontal(8); break;
-      case "next_item": async(() => s.stepFile(1)); break;
-      case "prev_item": async(() => s.stepFile(-1)); break;
-      case "file_picker": this.openPicker(cx); break;
       case "next_hunk": reveal({ pane: "diff", index: s.stepHunk(1) }); break;
       case "prev_hunk": reveal({ pane: "diff", index: s.stepHunk(-1) }); break;
-      case "toggle_pane": s.pane = s.pane === "tree" ? "diff" : "tree"; this.revealPane(); break;
+      case "toggle_pane": s.togglePane(); this.revealPane(); break;
       case "annotate_line": {
         const r = s.cursorLine();
         if (r && s.selected) this.openInput({ file: s.selected, line: s.annotationLine(r), type: r.type }, cx);
@@ -206,7 +252,7 @@ export default class Revue extends View {
         break;
       case "next_annotation": async(async () => reveal({ pane: "diff", index: await s.stepAnnotation(1) })); break;
       case "prev_annotation": async(async () => reveal({ pane: "diff", index: await s.stepAnnotation(-1) })); break;
-      case "delete_annotation": s.deleteAtCursor(); s.buildDiffRows(); break;
+      case "delete_annotation": s.deleteAtCursor(); break;
       case "toggle_collapsed": s.toggleView("collapsed"); break;
       case "toggle_compact": s.toggleView("compact"); break;
       case "toggle_wrap": s.toggleView("wrap"); break;
@@ -218,29 +264,21 @@ export default class Revue extends View {
         // In the diff, Space means "reviewed, next": advance when there is one.
         if (s.pane === "diff") async(() => s.stepFile(1));
         break;
-      case "filter_annotated": s.annotatedOnly = !s.annotatedOnly; s.rebuildTree(); break;
+      case "filter_annotated": s.toggleAnnotatedOnly(); break;
       case "toggle_untracked":
-        if (s.filter === "unstaged") {
-          s.untracked = !s.untracked;
-          this.reload(cx);
-        }
+        if (s.toggleUntracked()) this.reload(cx);
         break;
       case "info": this.modal = { kind: "info" }; break;
-      case "help": this.modal = { kind: "help" }; break;
       case "filter_unstaged": case "filter_staged": case "filter_all": {
-        const value = action.slice(7);
-        if (s.filter !== value) {
-          s.filter = value;
-          this.reload(cx);
-        }
+        if (s.setFilter(action.slice(7))) this.reload(cx);
         break;
       }
-      case "filter_reviewed": s.hideReviewed = !s.hideReviewed; s.rebuildTree(); break;
+      case "filter_reviewed": s.toggleHideReviewed(); break;
       case "reload":
         if (s.annotations.size) this.modal = { kind: "confirm", text: `Reload the diff? ${s.annotations.size} comment(s) will be kept.`, action: "reload" };
         else this.reload(cx);
         break;
-      case "quit": async(() => this.quit()); break;
+      case "quit": async(() => this.quit(cx)); break;
       case "discard_quit":
         this.modal = { kind: "confirm", text: s.annotations.size ? `Discard ${s.annotations.size} comment(s)?` : "Discard and close?", action: "discard" };
         break;
@@ -257,11 +295,13 @@ export default class Revue extends View {
   reload(cx) {
     cx.spawn(async (cx) => {
       await this.s.reload();
+      this.warnSnapshot();
       cx.notify();
     });
   }
 
-  async quit() {
+  async quit(cx) {
+    if (this.sending) return;
     const s = this.s;
     if (!s.annotations.size) {
       this.g.close(this.p.overlay);
@@ -271,11 +311,15 @@ export default class Revue extends View {
       this.g.error("The agent is no longer available — comments were not sent.");
       return;
     }
+    this.sending = true;
+    cx.notify();
     try {
       await this.g.send(s.source, s.message());
       this.g.close(this.p.overlay);
     } catch (e) {
       this.g.error(`Could not send comments: ${e.message}`);
+    } finally {
+      this.sending = false;
     }
   }
 
@@ -295,12 +339,14 @@ export default class Revue extends View {
 
   // The editor row's index inside the plain window the diff shows while
   // editing: twenty rows of context above, the editor right under its line.
+  // When the line is not in the window (a folded hunk), the editor leads.
   editWindowRow() {
     if (this.editing?.target.line === 0) return 0;
     const at = this.s.diffRows.findIndex((r) => this.s.rowLine(r)
       && (this.s.rowLine(r).type === "-" ? this.s.rowLine(r).oldLine : this.s.rowLine(r).newLine) === this.editing?.target.line
       && this.editing?.target.file === this.s.selected);
-    return Math.max(0, at) - Math.max(0, at - 20) + 1;
+    if (at === -1) return 0;
+    return at - Math.max(0, at - 20) + 1;
   }
 
   cancelEdit() {
@@ -309,50 +355,23 @@ export default class Revue extends View {
     this.handle.focus();
   }
 
-  openPicker(cx) {
-    const state = InputState.new({ placeholder: "Jump to file…" });
-    state.on("submit", (_e, cx) => {
-      const matches = this.s.pickerMatches(state.value());
-      this.closeModal();
-      if (matches.length) cx.spawn(async (cx) => { await this.s.select(matches[0]); cx.notify(); });
-      cx.notify();
-    });
-    this.modal = { kind: "picker", state };
-    cx.timer.after(0, (cx) => {
-      state.focus();
-      cx.notify();
-    });
-  }
-
-  inputEl(m) {
-    const t = theme();
-    // Esc is stopped on the input itself, before Herdr's native dialog
-    // dismissal can see it: in the picker it clears, then closes.
-    return Input.new(m.state)
-      .id("revue-picker-input")
-      .h(28).px(8).bg(t.background).border(1).border_color(t.input).rounded(RADIUS)
-      .on_key_down((e, cx) => {
-        if (e.keystroke !== "escape") return;
-        cx.stop_propagation();
-        if (m.state.value()) m.state.set_value("");
-        else this.closeModal();
-        cx.notify();
-      });
-  }
-
+  // Key handlers live on a wrapper: on_key_down is wired on div/h_flex/v_flex
+  // and the semantic controls, not on Input (gpui-kit.d.ts says so), so a
+  // handler written on the Input itself would never fire.
   // Fresh element each render (GPUI elements are single-use); the keyboard
   // lives in the InputState, and the id keeps the element's identity stable.
   buildEditEl() {
     const t = theme();
-    return Input.new(this.editState)
-      .id("revue-edit-input")
-      .h(26).flex_1().min_w(0).px(8).bg(t.background).border(1).border_color(t.input).rounded(RADIUS)
+    return div().id("revue-edit-wrap").flex_1().min_w(0)
       .on_key_down((e, cx) => {
         if (e.keystroke !== "escape") return;
         cx.stop_propagation();
         this.cancelEdit();
         cx.notify();
-      });
+      })
+      .child(Input.new(this.editState)
+        .id("revue-edit-input")
+        .h(26).flex_1().min_w(0).px(8).bg(t.background).border(1).border_color(t.input).rounded(RADIUS));
   }
 
   editEl() {
@@ -360,6 +379,20 @@ export default class Revue extends View {
   }
 
   // ----- render -----
+
+  // Row heights for the diff's virtual list. Without wrap every row is the
+  // same height: one number crosses the boundary, not one per row. Wrapped
+  // heights are cached until the rows, the column width or the code size
+  // change — a render must not recompute them all.
+  diffHeights(s, chars) {
+    if (!s.view.wrap) return rowHeight();
+    const cs = codeSize();
+    const c = this.heightsCache;
+    if (c && c.rows === s.diffRows && c.chars === chars && c.cs === cs) return c.sizes;
+    const sizes = s.diffRows.map((r) => r.kind === "line" ? wrappedLines(r.text, chars) * rowHeight() : rowHeight());
+    this.heightsCache = { rows: s.diffRows, chars, cs, sizes };
+    return sizes;
+  }
 
   render(cx) {
     const t = theme();
@@ -391,11 +424,16 @@ export default class Revue extends View {
     const hooks = {
       treeScroll: this.treeScroll,
       diffScroll: this.diffScroll,
+      diffHeights: (sess, chars) => this.diffHeights(sess, chars),
+      onDiffSize: (size, cx) => {
+        this.diffW = size.width;
+        cx.notify();
+      },
+      onClose: (cx) => this.closeOrConfirm(cx),
+      onRetry: (cx) => this.reload(cx),
       onFilter: (value, cx) => {
         this.handle.focus();
-        if (s.filter === value) return;
-        s.filter = value;
-        this.reload(cx);
+        if (s.setFilter(value)) this.reload(cx);
       },
       onUntracked: (_e, cx) => { this.handle.focus(); this.act("toggle_untracked", cx); },
       onUnreviewed: (_e, cx) => { this.handle.focus(); this.act("filter_reviewed", cx); },
@@ -403,43 +441,43 @@ export default class Revue extends View {
       onAction: (action, cx) => { this.handle.focus(); this.act(action, cx); },
       onTreeClick: (key, cx) => {
         if (!this.editing) this.handle.focus();
-        const i = s.rows.findIndex((r) => r.node.path === key);
-        if (i === -1) return;
-        s.treeCursor = i;
-        s.pane = "tree";
-        const node = s.rows[i].node;
-        if (node.dir) s.toggleFolder(node.path);
-        else cx.spawn(async (cx) => { await s.select(node.path); cx.notify(); });
+        const path = s.clickTree(key);
+        if (path) cx.spawn(async (cx) => { await s.select(path); cx.notify(); });
         cx.notify();
       },
       onDiffClick: (key, cx) => {
         if (!this.editing) this.handle.focus();
-        const i = Number(key.slice(1));
-        const row = s.diffRows[i];
-        if (row?.kind === "line") {
-          s.diffCursor = i;
-          s.pane = "diff";
-          cx.notify();
-        } else if (row?.kind === "folded") {
-          s.diffCursor = i;
-          s.toggleView("hunk");
-          cx.notify();
-        }
+        s.clickDiff(key);
+        cx.notify();
       },
     };
+    if (s.error) {
+      return root.child(ui.errorPanel(s, t, hooks));
+    }
     // Virtual lists need definite pixel heights: measure the root, hand the
     // panels exact heights (header 36 + status 24).
     const h = Math.max(0, (this.size?.height ?? 0) - 60);
+    const m = this.modal;
     return root
       .child(ui.header(s, t))
-      .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.editEl(), this.size, this.editScroll))
-      .child(ui.statusBar(s, t, hooks, this.editing))
-      .when(this.modal, (el) => el.child(ui.modal(this.modal, s, t, (m) => this.inputEl(m), {
+      .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.editEl(), this.diffW, this.editScroll))
+      .child(ui.statusBar(s, t, hooks, this.editing, this.sending))
+      .when(m, (el) => el.child(ui.modal(m, s, t, {
         yes: (cx) => this.confirmYes(cx),
         no: (cx) => {
           this.modal = null;
           this.handle.focus();
           cx.notify();
+        },
+        jump: (i, cx) => {
+          const a = s.annotations.list()[i];
+          if (!a) return;
+          this.modal = null;
+          cx.spawn(async (cx) => {
+            this.reveal(await s.jumpToAnnotation(a));
+            this.handle.focus();
+            cx.notify();
+          });
         },
       })));
   }

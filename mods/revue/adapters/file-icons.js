@@ -1,5 +1,5 @@
-// adapters/file-icons.js: keeps the view's Better Icons table current. Reads
-// the table once, then again whenever Better Icons' folder changes; while
+// adapters/file-icons.js: keeps the view's icon-pack table current. Reads
+// the table once, then again whenever the pack's folder changes; while
 // the folder is absent, polls gently so installing it needs no restart.
 import { appHome, readTextFile, watchFolder } from "herdr";
 import { PACK } from "../core/file-icons.js";

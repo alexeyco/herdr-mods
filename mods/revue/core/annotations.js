@@ -1,5 +1,5 @@
 // annotations.js: the annotation store and the message format. Pure logic;
-// node --test covers it. The format follows revdiff's output headers, with a
+// node --test covers it. The format is Revue's own: a header per entry, with a
 // fenced code context block under each line entry (docs/spec.md).
 
 // One annotation: { file, line, endLine, type, text }. line 0 is file-level.
@@ -23,6 +23,10 @@ export class Annotations {
 
   delete(file, line, type) {
     return this.map.delete(this.key(file, line, type));
+  }
+
+  clear() {
+    this.map.clear();
   }
 
   get size() {
@@ -70,7 +74,10 @@ function contextLines(content, line, endLine) {
 export function formatAnnotations(annotations, contents) {
   const entries = [];
   for (const a of annotations.list()) {
-    const where = a.line === 0 ? "(file-level)" : a.endLine ? `:${a.line}-${a.endLine} (${a.type})` : `:${a.line} (${a.type})`;
+    // A context line's type is a space: empty parentheses carry nothing, so
+    // the header omits them instead of drawing "( )".
+    const type = a.type === " " ? "" : ` (${a.type})`;
+    const where = a.line === 0 ? "(file-level)" : a.endLine ? `:${a.line}-${a.endLine}${type}` : `:${a.line}${type}`;
     const header = `## ${a.file}${a.line === 0 ? " " + where : where}`;
     const parts = [header];
     if (a.line > 0) {

@@ -39,16 +39,24 @@ export function createGateway() {
       const { root, machine } = source;
       const branch = await currentBranch(root, machine);
       if (filter === "all") {
-        return { branch, paths: await trackedFiles(root, machine), nameStatus: "", diff: "", untracked: [] };
+        return { branch, paths: await trackedFiles(root, machine), nameStatus: "", diff: "", untracked: [], unreadable: [] };
       }
       const { nameStatus, diff } = await loadDiff(root, machine, filter);
       const extra = [];
+      const unreadable = [];
       if (filter === "unstaged" && untracked) {
         for (const path of await untrackedFiles(root, machine)) {
-          extra.push([path, await readFile(root, path, machine)]);
+          // One unreadable file must not sink the whole snapshot: it stays
+          // in the tree with a placeholder instead of silent empty content.
+          try {
+            extra.push([path, await readFile(root, path, machine)]);
+          } catch {
+            extra.push([path, null]);
+            unreadable.push(path);
+          }
         }
       }
-      return { branch, paths: [], nameStatus, diff, untracked: extra };
+      return { branch, paths: [], nameStatus, diff, untracked: extra, unreadable };
     },
 
     content(source, path) {

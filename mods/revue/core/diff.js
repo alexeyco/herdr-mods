@@ -20,18 +20,45 @@ export function parseNameStatus(raw) {
 }
 
 // The b/ side of a `diff --git a/… b/…` header, unquoted when git quoted it.
+// The runner sets core.quotePath=false, so UTF-8 names arrive raw; git still
+// quotes control characters, with octal byte escapes JSON cannot parse.
 function headerPath(header) {
   const m = / b\/(.+)$/.exec(header);
   if (!m) return null;
   const raw = m[1];
-  if (raw.startsWith('"')) {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return raw.slice(1, -1);
+  if (!raw.startsWith('"')) return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const body = raw.slice(1, -1);
+    const bytes = [];
+    for (let i = 0; i < body.length; i++) {
+      const octal = body.slice(i + 1, i + 4);
+      if (body[i] === "\\" && /^[0-7]{3}$/.test(octal)) {
+        bytes.push(parseInt(octal, 8));
+        i += 3;
+      } else {
+        bytes.push(body.charCodeAt(i));
+      }
     }
+    return decodeUtf8(bytes);
   }
-  return raw;
+}
+
+// Git's octal escapes are UTF-8 bytes. Decoded here rather than through
+// TextDecoder: the mod sandbox does not guarantee that host API.
+function decodeUtf8(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length;) {
+    const b = bytes[i];
+    let cp;
+    if (b < 0x80) { cp = b; i += 1; }
+    else if (b < 0xe0) { cp = ((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f); i += 2; }
+    else if (b < 0xf0) { cp = ((b & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f); i += 3; }
+    else { cp = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) | ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f); i += 4; }
+    out += String.fromCodePoint(cp);
+  }
+  return out;
 }
 
 // Unified diff text -> [{ path, hunks, newContent, oldContent }].

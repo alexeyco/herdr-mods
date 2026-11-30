@@ -8,7 +8,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const MOD = path.join(__dirname, "..", "mods", "revue");
-const FILES = ["core/settings.js", "core/diff.js", "core/tree.js", "core/annotations.js", "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js"];
+const FILES = ["core/settings.js", "core/diff.js", "core/layout.js", "core/tree.js", "core/annotations.js", "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js"];
 
 const source = FILES.map((f) =>
   fs.readFileSync(path.join(MOD, f), "utf8")
@@ -34,6 +34,7 @@ const NAMES = [
   "fileIcon", "isLight",
   "tokenizeLine", "languageOf",
   "wrappedLines",
+  "CHAR_W", "wrapChars", "rowHeightFor",
 ];
 vm.runInContext(source + `\n;Object.assign(globalThis, { ${NAMES.join(", ")} });`, sandbox, { filename: "revue-glue.js" });
 const {
@@ -46,6 +47,7 @@ const {
   fileIcon, isLight,
   tokenizeLine, languageOf,
   wrappedLines,
+  CHAR_W, wrapChars, rowHeightFor,
 } = sandbox;
 
 const SAMPLE = [
@@ -78,6 +80,14 @@ test("parseDiff: several files and empty input", () => {
   const two = SAMPLE + SAMPLE.replaceAll("src/app.js", "lib/other.go");
   assert.deepEqual(parseDiff(two).map((f) => f.path), ["src/app.js", "lib/other.go"]);
   assert.deepEqual(parseDiff(""), []);
+});
+
+test("parseDiff: UTF-8 paths raw (quotePath=false) and octal-quoted fallback", () => {
+  const raw = SAMPLE.replaceAll("src/app.js", "src/привет.js");
+  assert.equal(parseDiff(raw)[0].path, "src/привет.js");
+  // Git's octal byte escapes are not JSON: \320\277 = п, \321\200 = р.
+  const quoted = SAMPLE.replaceAll("src/app.js", '"src/\\320\\277\\321\\200.js"');
+  assert.equal(parseDiff(quoted)[0].path, "src/пр.js");
 });
 
 test("parseNameStatus: plain and rename pairs", () => {
@@ -128,7 +138,7 @@ test("annotations: replace on the same line, delete, order", () => {
   assert.equal(a.size, 2);
 });
 
-test("formatAnnotations: revdiff headers, fenced context, ordering", () => {
+test("formatAnnotations: entry headers, fenced context, ordering", () => {
   const a = new Annotations();
   a.set({ file: "src/app.js", line: 2, endLine: null, type: "+", text: "Rename this" });
   const contents = new Map([["src/app.js", {
@@ -142,7 +152,7 @@ test("formatAnnotations: revdiff headers, fenced context, ordering", () => {
     "```",
     "Rename this",
   ].join("\n");
-  assert.equal(formatAnnotations(a, contents, 3), expected);
+  assert.equal(formatAnnotations(a, contents), expected);
 });
 
 test("formatAnnotations: exact lines, deleted side, file-level, unknown extension", () => {
@@ -157,8 +167,9 @@ test("formatAnnotations: exact lines, deleted side, file-level, unknown extensio
     ["data.xyz", { newContent: ["only line"], oldContent: [] }],
     ["README.md", { newContent: [], oldContent: [] }],
   ]);
-  const out = formatAnnotations(a, contents, 3);
+  const out = formatAnnotations(a, contents);
   assert.ok(out.includes("```py\nline 10\n```"), "exactly the commented line");
+  assert.ok(out.includes("## big.py:10\n```py"), "a context line's header carries no empty parentheses");
   assert.ok(out.includes("## big.py:2 (-)\n```py\nline 2\n```"), "deleted side, exactly one line");
   assert.ok(out.includes("```\nonly line\n```"));
   assert.ok(out.includes("## README.md (file-level)\nfile note"));
@@ -171,7 +182,7 @@ test("formatAnnotations: hunk range header and body header protection", () => {
   const a = new Annotations();
   a.set({ file: "a.js", line: 3, endLine: 8, type: "+", text: "fix this hunk\n## not a header" });
   const contents = new Map([["a.js", { newContent: Array.from({ length: 12 }, (_, i) => `l${i + 1}`), oldContent: [] }]]);
-  const out = formatAnnotations(a, contents, 3);
+  const out = formatAnnotations(a, contents);
   assert.ok(out.startsWith("## a.js:3-8 (+)\n```js\n"));
   assert.ok(out.includes("\n ## not a header"));
 });
@@ -211,15 +222,15 @@ test("keys: the spec's actions are bound, the exclusions are not", () => {
   const actions = new Set(BINDINGS.map((b) => b.action));
   const expected = [
     "down", "up", "page_down", "page_up", "home", "end",
-    "scroll_left", "scroll_right", "next_item", "prev_item", "file_picker",
+    "scroll_left", "scroll_right",
     "next_hunk", "prev_hunk", "toggle_pane",
     "annotate_line", "annotate_file", "annotation_list", "next_annotation", "prev_annotation", "delete_annotation",
     "toggle_collapsed", "toggle_compact", "toggle_wrap", "toggle_tree", "toggle_line_numbers", "toggle_hunk",
-    "mark_reviewed", "filter_annotated", "toggle_untracked", "info", "help", "reload", "quit", "discard_quit",
+    "mark_reviewed", "filter_annotated", "toggle_untracked", "info", "reload", "quit", "discard_quit",
     "filter_unstaged", "filter_staged", "filter_all", "filter_reviewed",
   ];
   for (const a of expected) assert.ok(actions.has(a), `missing ${a}`);
-  for (const gone of ["theme_select", "search", "open_file_in_editor", "open_editor", "toggle_blame", "toggle_word_diff", "flush_output", "half_page_down", "half_page_up", "diff_down", "diff_up", "focus_tree", "focus_diff"]) {
+  for (const gone of ["theme_select", "search", "open_file_in_editor", "open_editor", "toggle_blame", "toggle_word_diff", "flush_output", "half_page_down", "half_page_up", "diff_down", "diff_up", "focus_tree", "focus_diff", "next_item", "prev_item"]) {
     assert.ok(!actions.has(gone), `excluded ${gone} is bound`);
   }
 });
@@ -232,6 +243,8 @@ test("resolveBinding: keystrokes, shifted punctuation, modifiers", () => {
   assert.equal(resolveBinding({ keystroke: "shift-]", key_char: "}", modifiers: {} }), "next_annotation");
   assert.equal(resolveBinding({ keystroke: "shift-2", key_char: "@", modifiers: { cmd: true } }), null);
   assert.equal(resolveBinding({ keystroke: "x" }), null);
+  assert.equal(resolveBinding({ keystroke: "ctrl-p" }), "toggle_pane");
+  assert.equal(resolveBinding({ keystroke: "tab" }), null, "Tab belongs to the window's focus traversal");
 });
 
 // ----- the session, with a stub gateway -----
@@ -352,12 +365,7 @@ test("session: hunk and annotation navigation", async () => {
   assert.equal(s.diffCursor, at);
 });
 
-test("session: picker matches substrings case-insensitively", async () => {
-  const s = new ReviewSession(stubGateway());
-  await s.open(SOURCE, "unstaged");
-  assert.deepEqual(s.pickerMatches("APP"), ["src/app.js"]);
-  assert.deepEqual(s.pickerMatches(""), ["b.js", "src/app.js"]);
-});
+
 
 test("file-icons: rule precedence, open folders, fallbacks", () => {
   const table = {
@@ -445,6 +453,20 @@ test("syntax: own lexer kinds, carried block and template state", () => {
   assert.deepEqual(tokenizeLine("plain text", null).runs.map((r) => r.kind), [null]);
 });
 
+test("layout: the wrap column follows the measured pane width", () => {
+  const cs = 14;
+  const shown = wrapChars(900 - 280, cs);
+  const hidden = wrapChars(900, cs);
+  assert.ok(hidden > shown, "hiding the tree widens the wrap column");
+  assert.equal(wrapChars(100, cs), 20, "the column never collapses below 20 chars");
+});
+
+test("layout: row heights keep one pitch unwrapped and whole pitches wrapped", () => {
+  assert.equal(rowHeightFor(false, "line", "x".repeat(200), 40, 21), 21);
+  assert.equal(rowHeightFor(true, "comment", "text", 40, 21), 21);
+  assert.equal(rowHeightFor(true, "line", "aaa bbb ccc", 6, 21), 3 * 21);
+});
+
 test("wrappedLines: greedy word wrap counts whole lines", () => {
   const { wrappedLines } = sandbox;
   assert.equal(wrappedLines("short", 40), 1);
@@ -477,6 +499,180 @@ test("syntax: yaml keys, comments and scalars highlight", () => {
   assert.ok(bools.some((r) => r.kind === "keyword" && r.text === "true"));
   const num = tokenizeLine("count: 42", "yaml").runs;
   assert.ok(num.some((r) => r.kind === "number"));
+});
+
+// ----- session operations, errors and identity -----
+
+test("session: annotate and delete rebuild the rows themselves", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.pane = "diff";
+  s.diffCursor = s.lineRows().find(({ r }) => r.type === "+").i;
+  const line = s.annotationLine(s.cursorLine());
+  s.annotate({ file: "src/app.js", line, type: "+" }, "note");
+  assert.ok(s.diffRows.some((r) => r.kind === "comment"), "no manual buildDiffRows needed");
+  s.deleteAtCursor();
+  assert.ok(!s.diffRows.some((r) => r.kind === "comment"));
+});
+
+test("session: row keys survive a comment insertion; clicks address them", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  const lineRow = s.diffRows.find((r) => r.kind === "line" && r.newLine === 3);
+  const key = s.rowKey(lineRow);
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "shifts the rows");
+  const at = s.diffRows.findIndex((r) => s.rowKey(r) === key);
+  assert.equal(s.diffRows[at].newLine, 3, "the same line keeps its key");
+  s.clickDiff(key);
+  assert.equal(s.diffCursor, at);
+  assert.equal(s.pane, "diff");
+  s.clickDiff("l:+::999");
+  assert.equal(s.diffCursor, at, "a key that no longer names a row is ignored");
+});
+
+test("session: the tree cursor rests on the shown file", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  assert.equal(s.rows[s.treeCursor].node.path, "src/app.js");
+});
+
+test("session: Space in the diff with the unreviewed filter advances to the next visible file", async () => {
+  const SAMPLE_C = SAMPLE.replaceAll("src/app.js", "c.js");
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({
+      branch: "main", paths: [], nameStatus: "M\0src/app.js\0A\0b.js\0A\0c.js\0",
+      diff: SAMPLE + SAMPLE_B + SAMPLE_C, untracked: [],
+    }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  s.hideReviewed = true;
+  s.rebuildTree();
+  s.pane = "diff";
+  await s.select("c.js");
+  s.markReviewed();
+  assert.deepEqual(s.order, ["b.js", "src/app.js"], "the reviewed file leaves the tree");
+  await s.stepFile(1);
+  assert.equal(s.selected, "src/app.js", "next visible file, not order[0]");
+  assert.equal(s.rows[s.treeCursor].node.path, "src/app.js", "the highlight follows");
+});
+
+test("session: selecting another file starts at the top even when row keys collide", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.diffCursor = 2;
+  await s.select("b.js");
+  assert.equal(s.diffCursor, 0);
+});
+
+test("session: clickTree folds folders and names files", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  assert.equal(s.clickTree("src"), null);
+  assert.ok(s.collapsed.has("src"));
+  assert.equal(s.pane, "tree");
+  assert.equal(s.clickTree("b.js"), "b.js");
+  assert.equal(s.rows[s.treeCursor].node.path, "b.js");
+  assert.equal(s.clickTree("gone.js"), null);
+});
+
+test("session: filter and untracked operations report whether a reload is due", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  assert.equal(s.setFilter("unstaged"), false);
+  assert.equal(s.setFilter("staged"), true);
+  assert.equal(s.toggleUntracked(), false, "untracked belongs to unstaged only");
+  s.setFilter("unstaged");
+  assert.equal(s.toggleUntracked(), true);
+  assert.equal(s.untracked, false);
+  s.toggleAnnotatedOnly();
+  assert.ok(s.annotatedOnly);
+  s.toggleHideReviewed();
+  assert.ok(s.hideReviewed);
+  assert.equal(s.togglePane(), "diff");
+  assert.equal(s.togglePane(), "tree");
+});
+
+test("session: discardAnnotations clears through the store API", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "b.js", line: 1, type: "+" }, "note");
+  s.discardAnnotations();
+  assert.equal(s.annotations.size, 0);
+});
+
+test("session: horizontal scroll clamps to the longest line", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  const longest = Math.max(...s.diffRows.filter((r) => r.kind === "line").map((r) => r.text.length));
+  s.scrollHorizontal(10000);
+  assert.equal(s.diffX, longest);
+  s.scrollHorizontal(-10000);
+  assert.equal(s.diffX, 0);
+});
+
+test("session: a failed reload keeps the old snapshot and reports the error", async () => {
+  let fail = false;
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => {
+      if (fail) throw new Error("git diff failed");
+      return { branch: "main", paths: [], nameStatus: "M\0src/app.js\0", diff: SAMPLE, untracked: [] };
+    },
+  }));
+  await s.open(SOURCE, "unstaged");
+  const before = s.files;
+  fail = true;
+  await s.reload();
+  assert.equal(s.error, "git diff failed");
+  assert.equal(s.files, before, "previous data stays");
+  assert.equal(s.loading, false);
+  assert.equal(s.refreshing, false);
+  fail = false;
+  await s.reload();
+  assert.equal(s.error, null);
+});
+
+test("session: reload names annotated files that left the snapshot", async () => {
+  let drop = false;
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({
+      branch: "main", paths: [], nameStatus: drop ? "" : "M\0src/app.js\0A\0b.js\0",
+      diff: drop ? "" : SAMPLE + SAMPLE_B, untracked: [],
+    }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "b.js", line: 1, type: "+" }, "keep me");
+  drop = true;
+  await s.reload();
+  assert.deepEqual(s.lostFiles, ["b.js"]);
+  assert.equal(s.annotations.size, 1, "the annotation is kept");
+});
+
+test("session: an unreadable file shows a placeholder, not silent empty content", async () => {
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "", diff: "", untracked: [["big.bin", null]], unreadable: ["big.bin"] }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  assert.equal(s.selected, "big.bin");
+  assert.deepEqual(s.diffRows.map((r) => r.kind), ["unreadable"]);
+});
+
+test("session: a lazy file that cannot be read becomes unreadable on select", async () => {
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: ["a.txt", "big.txt"], nameStatus: "", diff: "", untracked: [] }),
+    content: async (_source, path) => {
+      if (path === "big.txt") throw new Error("too large");
+      return "one\n";
+    },
+  }));
+  await s.open(SOURCE, "all");
+  await s.select("big.txt");
+  assert.ok(s.unreadable.has("big.txt"));
+  assert.deepEqual(s.diffRows.map((r) => r.kind), ["unreadable"]);
 });
 
 test("syntax: every file gets a lexer, unknown extensions fall back", () => {

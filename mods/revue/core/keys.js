@@ -1,7 +1,5 @@
-// keys.js: the keymap, matching revdiff v1.15.0 default bindings minus the
-// exclusions in docs/spec.md (themes, vim-motion, editor, search, blame,
-// word-diff, flush, unreviewed filter, and the vim letter motions: arrows
-// only). `keys` compares event.keystroke; `chars` compares event.key_char
+// keys.js: the review keymap; the exclusions live in docs/spec.md.
+// `keys` compares event.keystroke; `chars` compares event.key_char
 // for shifted punctuation (@ ? { }).
 
 export const BINDINGS = [
@@ -13,12 +11,9 @@ export const BINDINGS = [
   { keys: ["end"], action: "end" },
   { keys: ["left"], action: "scroll_left" },
   { keys: ["right"], action: "scroll_right" },
-  { keys: ["n"], action: "next_item" },
-  { keys: ["shift-n", "p"], action: "prev_item" },
-  { keys: ["shift-p"], action: "file_picker" },
   { keys: ["]"], action: "next_hunk" },
   { keys: ["["], action: "prev_hunk" },
-  { keys: ["tab"], action: "toggle_pane" },
+  { keys: ["ctrl-p"], action: "toggle_pane" },
   { keys: ["a"], action: "annotate_line" },
   { keys: ["shift-a"], action: "annotate_file" },
   { chars: ["@"], action: "annotation_list" },
@@ -35,11 +30,10 @@ export const BINDINGS = [
   { keys: ["f"], action: "filter_annotated" },
   { keys: ["u"], action: "toggle_untracked" },
   { keys: ["i"], action: "info" },
-  { chars: ["?"], action: "help" },
   { keys: ["shift-r"], action: "reload" },
   { keys: ["q"], action: "quit" },
   { keys: ["shift-q"], action: "discard_quit" },
-  // Revue's own additions beyond revdiff: mode keys and the unreviewed filter.
+  // Mode keys and the unreviewed filter.
   { keys: ["1"], action: "filter_unstaged" },
   { keys: ["2"], action: "filter_staged" },
   { keys: ["3"], action: "filter_all" },

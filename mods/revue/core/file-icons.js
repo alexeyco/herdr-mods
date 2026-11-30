@@ -1,5 +1,5 @@
 // core/file-icons.js: Revue's own rules for picking a file's or folder's icon
-// from Better Icons' table, when that mod is installed. A name beats its
+// from the installed icon pack's table. A name beats its
 // extensions, the longest extension wins, folders fall back to the table's
 // folder icon and open folders to its open variant. Pure: the loaders that
 // talk to Herdr live in adapters/file-icons.js.

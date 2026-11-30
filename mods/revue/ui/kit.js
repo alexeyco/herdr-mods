@@ -1,5 +1,8 @@
-// views/ui.js: the design kit. Sizes and type measured from Herdr's shipped
+// ui/kit.js: the design kit. Sizes and type measured from Herdr's shipped
 // mods; colours come from theme() so the mod follows the person's theme.
+// theme() and settings() are presentation inputs, the way cx.theme() is in a
+// GPUI app — reading them here is the documented exception to "only adapters
+// talk to Herdr"; gateway I/O stays in adapters/.
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, settings } from "herdr";
@@ -8,18 +11,18 @@ import { fileIcon, isLight } from "../core/file-icons.js";
 export const ROW_H = 24;
 export const TREE_ROW_H = 26;
 // Code metrics: the person's terminal font and size, rows at 1.5x the code
-// size, gutters at 3.5x, char advance 0.62x.
+// size, gutters at 2.8x; the char advance lives in core/layout.js.
 export const codeFont = () => settings().font_family ?? "JetBrains Mono";
 export const codeSize = () => settings().font_size ?? 14;
 export const rowHeight = () => Math.round(codeSize() * 1.5);
-export const CHAR_W = 0.62;
 export const TEXT = 13;
 export const SMALL = 11;
 export const TREE_W = 280;
 export const RADIUS = 6;
 
-// One row of a list: fixed height, selected background. No handlers: virtual
-// list renderers forbid them; clicks come through on_item_click.
+// One row of a list: fixed height, selected background. No handlers here:
+// virtual list renderers forbid them; clicks come through on_item_click.
+// Plain (non-virtual) lists may chain their own on_click onto the result.
 export function row(id, selected) {
   return h_flex()
     .id(id)
@@ -40,7 +43,8 @@ export function badge(text, color) {
 }
 
 // The filter switcher: 20px tall, caption type, selected fill when active,
-// quiet otherwise.
+// quiet otherwise. Native controls keep the arrow cursor; the hand is for
+// links. Hover is a cue, never the only one; active gives press feedback.
 export function segment(label, active, onClick, key) {
   const t = theme();
   return h_flex()
@@ -54,8 +58,8 @@ export function segment(label, active, onClick, key) {
     .text_size(11)
     .text_color(active ? t.foreground : t.dim)
     .when(active, (el) => el.bg(t.selected))
-    .cursor_pointer()
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .active((s) => s.bg(t.selected))
     .on_click(onClick)
     .child(label)
     .when(Boolean(key), (el) => el.tooltip(`Key: ${key}`));
@@ -74,8 +78,8 @@ export function segmentIcon(name, active, onClick, key, title) {
     .rounded(4)
     .text_color(active ? t.foreground : t.dim)
     .when(active, (el) => el.bg(t.selected))
-    .cursor_pointer()
     .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .active((s) => s.bg(t.selected))
     .on_click(onClick)
     .child(Icon(name, 12))
     .tooltip(`${title} — key ${key}`);
@@ -101,7 +105,9 @@ export function keycap(text) {
     .child(text);
 }
 
-// The panel every popup draws on; the caller wraps it in a scrim.
+// The panel every popup draws on; the caller wraps it in a scrim. The body
+// a popup scrolls is its own region (overflow_y_scrollbar), so the panel
+// never grows past max_h and the footer stays put.
 export function popupPanel(width) {
   const t = theme();
   return v_flex()
@@ -117,7 +123,7 @@ export function popupPanel(width) {
 
 export function popupTitle(text) {
   const t = theme();
-  return div().text_size(TEXT).font_semibold().text_color(t.foreground).child(text);
+  return div().flex_none().text_size(TEXT).font_semibold().text_color(t.foreground).child(text);
 }
 
 export function hint(text) {
@@ -156,18 +162,26 @@ export function FileIcon({ icons, path, dir = false, open = false, color, t, siz
 // own line colors: there the color is the data (added/deleted), which the
 // design guides allow.
 export const SCRIM = "#00000066";
-export const tint = (c, a) => (c?.length === 7 ? c + a : c);
+export const tint = (c, a) => {
+  if (typeof c !== "string") return c;
+  const short = /^#([0-9a-f]{3})$/i.exec(c);
+  const hex = short ? "#" + [...short[1]].map((ch) => ch + ch).join("") : c;
+  return hex.length === 7 ? hex + a : hex;
+};
 export const diffTint = (c) => tint(c, "26");
 
 export function scrim() {
   return div().absolute().inset_0().flex().items_center().justify_center().bg(SCRIM);
 }
 
-// A commit/cancel button, as Herdr's shipped confirm mod draws them.
+// A commit/cancel button, as Herdr's shipped confirm mod draws them. `solid`
+// is the decision's commit; `danger` marks a destructive commit with the
+// theme's own red (ansi1, the deleted-line color) instead of inventing one.
 export function button(id, label, kind, onClick) {
   const t = theme();
+  const danger = kind === "danger";
   const bg = kind === "solid" ? t.solid : t.raised;
-  const fg = kind === "solid" ? t.solid_foreground : t.foreground;
+  const fg = kind === "solid" ? t.solid_foreground : danger ? t.ansi1 : t.foreground;
   return h_flex()
     .id(id)
     .h(32)
@@ -175,11 +189,11 @@ export function button(id, label, kind, onClick) {
     .items_center()
     .rounded(8)
     .border(1)
-    .border_color(kind === "solid" ? bg : t.input)
+    .border_color(kind === "solid" ? bg : danger ? t.ansi1 : t.input)
     .bg(bg)
     .text_color(fg)
-    .cursor_pointer()
     .hover((s) => s.opacity(0.88))
+    .active((s) => s.opacity(0.75))
     .on_click(onClick)
     .child(label);
 }

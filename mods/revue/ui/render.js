@@ -1,14 +1,13 @@
 // ui/render.js: every element the review draws, as functions of the session
 // and the theme. No state lives here; handlers come in through hooks so the
-// view owns focus, scrolls and modals.
+// view owns focus, scrolls and modals. theme() is a presentation input (see
+// kit.js); gateway I/O stays in adapters/.
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex, v_virtual_list, Scrollbar } from "gpui-base";
-import { theme } from "herdr";
-import { BINDINGS } from "../core/keys.js";
+import { h_flex, v_flex, v_virtual_list, h_resizable, resizable_panel, Scrollbar } from "gpui-base";
 import { syntaxColors } from "../core/syntax.js";
-import { wrappedLines } from "../core/diff.js";
+import { CHAR_W, wrapChars, rowHeightFor } from "../core/layout.js";
 import {
-  ROW_H, TREE_ROW_H, TEXT, SMALL, TREE_W, RADIUS, CHAR_W, codeFont, codeSize, rowHeight,
+  TREE_ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
   row, badge, segment, segmentIcon, keycap, popupPanel, scrim, popupTitle, hint, commentIcon, button,
   diffTint, tint, Chevron, FileIcon,
 } from "./kit.js";
@@ -25,26 +24,36 @@ export function header(s, t) {
     .border_color(t.border)
     .child(div().flex_1())
     // The branch as Herdr's own footer draws it: icon plus name, muted.
+    // 11.8px is an audited exception: it matches that footer's caption.
     .child(h_flex().gap(6).items_center().text_size(11.8).text_color(t.muted)
-      .child(svg("mods/workspace-chrome/branch.svg").size(13))
+      .child(svg("mods/revue/icons/branch.svg").size(13))
       .child(s.branch))
     .child(div().flex_1())
     .child(h_flex().gap(6).items_center()
+      .when(s.refreshing, (el) => el.child(hint("refreshing…")))
       .child(commentIcon(14).text_color(s.annotations.size ? t.accent : t.dim))
       .child(div().text_color(t.muted).child(String(s.annotations.size))));
 }
 
-export function body(s, t, h, hooks, icons, editing, editEl, size, editScroll) {
-  return h_flex().h(h).items_start()
-    .when(s.view.tree, (el) => el.child(treePane(s, t, h, hooks, icons)))
-    .child(diffPane(s, t, h, hooks, icons, editing, editEl, size, editScroll));
+// The body is a resizable master–detail: the tree keeps a minimum, a
+// preferred start and a maximum; the diff takes the surplus. With the tree
+// hidden the group has one panel, under its own stable id so the retained
+// split of the two-panel group is never applied to it.
+export function body(s, t, h, hooks, icons, editing, editEl, diffW, editScroll) {
+  const diff = resizable_panel().child(diffPane(s, t, h, hooks, icons, editing, editEl, diffW, editScroll));
+  if (!s.view.tree) return h_resizable("revue-body-wide").h(h).child(diff);
+  return h_resizable("revue-body").h(h)
+    .child(resizable_panel().size(TREE_W).size_range(160, 480).child(treePane(s, t, h, hooks, icons)))
+    .child(diff);
 }
 
 // The left sub-header: the filter switcher, three modes left, the untracked
-// and unreviewed toggles right, each with its key in a keycap.
+// and unreviewed toggles right, each with its key in a keycap. The active
+// pane's sub-header carries the stronger hairline.
 function treeBar(s, t, hooks) {
   return h_flex()
     .h(28)
+    .flex_none()
     .px(8)
     .gap(4)
     .items_center()
@@ -58,23 +67,27 @@ function treeBar(s, t, hooks) {
 }
 
 function treePane(s, t, h, hooks, icons) {
+  // The panel owns the width along the split; the pane fills it, so the
+  // sub-header and the list span the whole pane, not their content.
   return v_flex()
-    .w(TREE_W)
-    .min_w(120)
+    .flex_1()
+    .min_w(0)
     .h(h)
-    .border_r(1)
-    .border_color(t.border)
     .child(treeBar(s, t, hooks))
     .child(
       v_flex().relative().h(Math.max(0, h - 28))
-        .child(
-          v_virtual_list("revue-tree", s.rows.length, TREE_ROW_H,
-            (i) => s.rows[i].node.path,
-            (range) => s.rows.slice(range.start, range.end).map(({ node, depth }, k) => treeRow(s, t, node, depth, range.start + k, icons)))
-            .track_scroll(hooks.treeScroll)
-            .on_item_click(hooks.onTreeClick),
-        )
-        .child(Scrollbar.vertical("revue-tree").absolute().inset_0()),
+        .when(s.rows.length > 0, (el) => el
+          .child(
+            v_virtual_list("revue-tree", s.rows.length, TREE_ROW_H,
+              (i) => s.rows[i].node.path,
+              (range) => s.rows.slice(range.start, range.end).map(({ node, depth }, k) => treeRow(s, t, node, depth, range.start + k, icons)))
+              .track_scroll(hooks.treeScroll)
+              .on_item_click(hooks.onTreeClick),
+          )
+          .child(Scrollbar.vertical("revue-tree").absolute().inset_0()))
+        .when(s.rows.length === 0, (el) => el.child(
+          div().flex_1().flex().items_center().justify_center().text_color(t.muted).child("No files"),
+        )),
     );
 }
 
@@ -92,7 +105,11 @@ function treeRow(s, t, node, depth, index, icons) {
     .items_center()
     .text_size(12)
     .when(marked, (el) => el.bg(t.selected))
-    .child(node.dir ? Chevron(open) : div().w(14).flex_none())
+    .when(!marked, (el) => el.hover((e) => e.bg(t.hover)))
+    // A folder leads with its chevron slot; a file leads with its icon in
+    // that same column, so a nested file's icon
+    // sits under its parent folder's icon, not a slot further right.
+    .when(node.dir, (el) => el.child(Chevron(open)))
     .child(FileIcon({ icons, path: node.path, dir: node.dir, open, color: t.muted, t }))
     .child(div().flex_1().min_w(0).truncate()
       .text_color(node.dir ? t.muted : s.reviewed.has(node.path) ? t.dim : t.foreground)
@@ -108,6 +125,7 @@ function treeRow(s, t, node, depth, index, icons) {
 function diffBar(s, t, hooks, icons) {
   return h_flex()
     .h(28)
+    .flex_none()
     .px(8)
     .gap(6)
     .items_center()
@@ -120,33 +138,37 @@ function diffBar(s, t, hooks, icons) {
     .child(segment("Wrap", s.view.wrap, hooks.onWrap, "w"));
 }
 
-function diffPane(s, t, h, hooks, icons, editing, editEl, size, editScroll) {
+function diffPane(s, t, h, hooks, icons, editing, editEl, diffW, editScroll) {
   const count = s.diffRows.length;
-  const listH = Math.max(0, h - 28);
   const cs = codeSize();
-  const paneW = Math.max(200, (size?.width ?? 900) - TREE_W - 1);
-  const cellW = paneW - (cs * 5.6 + cs + 16);
-  const chars = Math.max(20, Math.floor(cellW / (cs * CHAR_W)));
-  // One virtual list in both modes: the per-row size array carries wrapped
-  // heights, and the scroll handle can reveal the cursor in either.
-  const listEl = v_virtual_list("revue-diff", count, s.diffRows.map((r) => rowHeightFor(s, r, chars)), (i) => `r${i}`,
+  // The wrap column comes from the pane's measured width, so a dragged
+  // divider or a hidden tree changes it; the fallback covers the first frame.
+  const chars = wrapChars(Math.max(200, diffW ?? 900), cs);
+  // One virtual list in both modes: without wrap every row is the same
+  // height and one number crosses the boundary; wrapped rows carry a cached
+  // per-row array (the view owns the cache).
+  const listEl = v_virtual_list("revue-diff", count, hooks.diffHeights(s, chars), (i) => s.rowKey(s.diffRows[i]),
     (range) => s.diffRows.slice(range.start, range.end).map((r, k) => diffRow(s, t, r, range.start + k, chars, editing)))
     .track_scroll(hooks.diffScroll);
+  const emptyTitle = s.selected ? "No changes in this file"
+    : s.order.length ? "Select a file in the tree" : "No changes in this mode";
   return v_flex().flex_1().min_w(0).h(h)
     .font_family(codeFont())
     .text_size(codeSize())
+    .on_size_change((size, cx) => hooks.onDiffSize(size, cx))
     .child(diffBar(s, t, hooks, icons))
     .child(
       editing && editing.target.file === s.selected
-        ? editWindow(s, t, listH, hooks, editing, editEl, chars, editScroll)
-        : v_flex().relative().h(listH)
+        ? editWindow(s, t, Math.max(0, h - 28), hooks, editing, editEl, chars, editScroll)
+        : v_flex().relative().h(Math.max(0, h - 28))
           .when(count > 0, (el) => el
             .child(listEl.on_item_click(hooks.onDiffClick))
             .child(Scrollbar.vertical("revue-diff").absolute().inset_0()))
           .when(count === 0, (el) => el.child(
-            div().flex_1().flex().items_center().justify_center().text_color(t.muted)
-              .child(s.selected ? "No changes in this file" : "Select a file in the tree")),
-          ),
+            v_flex().flex_1().items_center().justify_center().gap(4)
+              .child(div().text_color(t.muted).child(emptyTitle))
+              .when(!s.selected && !s.order.length, (e) => e.child(hint("2 staged · 3 all files · R reload"))),
+          )),
     );
 }
 
@@ -162,16 +184,17 @@ function editWindow(s, t, h, hooks, editing, editEl, chars, editScroll) {
   const from = Math.max(0, at - 20);
   const to = Math.min(s.diffRows.length, at + 40);
   const rows = [];
-  if (at === -1) rows.push(editRow(t, editing, editEl, hooks));
+  if (at === -1) rows.push(editRow(t, editing, editEl));
   for (let i = from; i < to; i++) {
-    rows.push(div().id(`w${i}`).child(diffRow(s, t, s.diffRows[i], i, chars, editing))
-      .on_click((_e, cx) => hooks.onDiffClick(`r${i}`, cx)));
-    if (i === at) rows.push(editRow(t, editing, editEl, hooks));
+    const key = s.rowKey(s.diffRows[i]);
+    rows.push(div().id(`w-${key}`).child(diffRow(s, t, s.diffRows[i], i, chars, editing))
+      .on_click((_e, cx) => hooks.onDiffClick(key, cx)));
+    if (i === at) rows.push(editRow(t, editing, editEl));
   }
   return v_flex().relative().h(h).overflow_y_scrollbar().track_scroll(editScroll).children(rows);
 }
 
-function editRow(t, editing, editEl, hooks) {
+function editRow(t, editing, editEl) {
   return h_flex().h(34).flex_none().px(8).gap(6).items_center()
     .child(commentIcon(12).text_color(t.accent))
     .child(badge(editing.target.line === 0 ? "file" : `:${editing.target.line}`, t.accent))
@@ -180,19 +203,10 @@ function editRow(t, editing, editEl, hooks) {
     .child(hint("Esc cancels"));
 }
 
-// Wrapped rows keep the same pitch as unwrapped ones: the height is the
-// word-wrap line count times the row height, not the text's natural box.
-function rowHeightFor(s, r, chars) {
-  if (!s.view.wrap || r.kind !== "line") return rowHeight();
-  return wrappedLines(r.text, chars) * rowHeight();
-}
-
-// One side of a row: gutter, comment lane, coloured runs.
-function codeCell(s, t, side, old, index) {
+// One row's code: gutter, comment lane, coloured runs. `old` marks the
+// deleted side of a change, whose numbers and tint ride the old line.
+function codeCell(s, t, side, old) {
   const cs = codeSize();
-  // An absent side is a quiet raised bed, never a hole that swallows the
-  // neighbour's gutter.
-  if (!side) return div().flex_1().min_w(0).h_full().bg(t.raised);
   const SYNTAX = syntaxColors(t);
   const base = side.type === "+" ? t.ansi2 : side.type === "-" ? t.ansi1 : t.foreground;
   const runs = side.runs ?? [{ text: side.text, kind: null }];
@@ -236,78 +250,86 @@ function codeCell(s, t, side, old, index) {
 }
 
 function diffRow(s, t, r, index, chars, editing) {
-  const cs = codeSize();
   if (r.kind === "folded") {
     return h_flex().id(`r${index}`).h(rowHeight()).px(12).items_center()
+      .hover((el) => el.bg(t.hover))
       .child(div().text_size(SMALL).text_color(t.dim).child(`⋯ ${r.count} lines`));
   }
   if (r.kind === "comment") {
+    const cs = codeSize();
     return h_flex().id(`r${index}`).h(rowHeight()).pl(cs * 5.6 + 16 + cs + 8).pr(8).gap(6).items_center()
       .child(commentIcon(12).text_color(t.accent))
       .when(r.file, (el) => el.child(badge("file", t.accent)))
       .child(div().flex_1().min_w(0).truncate().text_size(SMALL).text_color(t.muted).child(r.text));
   }
+  if (r.kind === "unreadable") {
+    return h_flex().id("r-unreadable").h(rowHeight()).px(12).items_center()
+      .child(div().text_size(SMALL).text_color(t.muted)
+        .child("Could not read this file — it may be larger than Herdr's 1 MiB read limit"));
+  }
   const cursor = index === s.diffCursor && s.pane === "diff";
   const editTarget = editing && editing.target.file === s.selected && r.kind === "line"
     && (r.type === "-" ? r.oldLine : r.newLine) === editing.target.line;
-  return h_flex().id(`r${index}`).h(rowHeightFor(s, r, chars)).items_center().overflow_hidden()
+  return h_flex().id(`r${index}`).h(rowHeightFor(s.view.wrap, r.kind, r.text, chars, rowHeight())).items_center().overflow_hidden()
     .when(cursor, (el) => el.bg(t.selected))
     .when(editTarget, (el) => el.bg(diffTint(t.accent)))
-    .child(codeCell(s, t, r, r.type === "-", index));
+    .when(!cursor && !editTarget, (el) => el.hover((e) => e.bg(t.hover)))
+    .child(codeCell(s, t, r, r.type === "-"));
 }
 
 // The footer: every key the review answers to, in a keycap, clickable.
-export function statusBar(s, t, hooks, editing) {
+export function statusBar(s, t, hooks, editing, sending) {
   // The footer teaches the keys that matter right now: the comment editor's
   // keys while editing, otherwise quit/discard/reload plus what Space does
   // in the active pane.
   const items = editing
     ? [["Enter", "save", null], ["Esc", "cancel", null]]
     : [["q", "send", "quit"], ["Q", "discard", "discard_quit"], ["R", "reload", "reload"],
+      ["ctrl-p", "pane", "toggle_pane"],
       ["Space", s.pane === "diff" ? "reviewed + next" : "mark reviewed", "mark_reviewed"]];
-  return h_flex().h(24).px(10).gap(11).items_center().border_t(1).border_color(t.border)
+  return h_flex().h(24).flex_none().px(10).gap(11).items_center().border_t(1).border_color(t.border)
     .children(items.map(([key, label, action]) =>
       h_flex().id(`foot-${key}`).gap(6).items_center()
-        .when(Boolean(action), (el) => el.cursor_pointer()
+        .when(Boolean(action), (el) => el
           .hover((st) => st.opacity(0.85))
+          .active((st) => st.opacity(0.7))
           .on_click((_e, cx) => hooks.onAction(action, cx)))
         .child(keycap(key))
         .child(div().text_size(11).text_color(t.muted).child(label))))
     .child(div().flex_1())
-    .child(hint(`${s.order.length} files · ${s.reviewed.size} reviewed`));
+    .child(hint(sending ? "sending…" : `${s.order.length} files · ${s.reviewed.size} reviewed`));
 }
 
 // A hint line of keycap + label pairs, as the example mod draws them.
-function hintKeys(pairs) {
-  const t = theme();
-  return h_flex().gap(10).items_center()
+function hintKeys(pairs, t) {
+  return h_flex().flex_none().gap(10).items_center()
     .children(pairs.map(([key, label]) =>
       h_flex().gap(6).items_center()
         .child(keycap(key))
         .child(div().text_size(11).text_color(t.muted).child(label))));
 }
 
-export function modal(m, s, t, inputEl, actions) {
-  if (m.kind === "picker") {
-    const matches = s.pickerMatches(m.state.value()).slice(0, 8);
-    return scrim().child(popupPanel(560)
-      .child(popupTitle("Jump to file"))
-      .child(inputEl(m))
-      .children(matches.map((p, i) => div().text_color(i === 0 ? t.foreground : t.muted).truncate().child(p)))
-      .child(h_flex().justify_end().gap(8).items_center()
-        .child(hintKeys([["Enter", "jump to first match"]]))
-        .child(button("picker-cancel", "Cancel", "raised", (_e, cx) => actions.no(cx)))));
-  }
+// The body of a popup scrolls inside the panel; title and footer stay put.
+// The panel's height is content-driven (max_h only caps it), so the body
+// sizes itself and caps its own height: flex_1 here would collapse it to
+// zero, a flex basis of 0 contributes nothing to an auto-height parent.
+function popupBody(id) {
+  return v_flex().id(id).max_h(380).gap(4).overflow_y_scrollbar();
+}
+
+export function modal(m, s, t, actions) {
   if (m.kind === "list") {
     const entries = s.annotations.list();
     return scrim().child(popupPanel(640)
       .child(popupTitle(`Annotations (${entries.length})`))
-      .children(entries.map((a, i) =>
+      .child(popupBody("revue-annotations").children(entries.map((a, i) =>
         row(`ann-${i}`, i === m.cursor)
-          .child(div().flex_1().truncate().child(`${a.file}${a.line ? ":" + a.line : " (file-level)"}`))
-          .child(div().w(240).truncate().text_color(t.muted).child(a.text))))
-      .child(h_flex().justify_end().gap(8).items_center()
-        .child(hintKeys([["Enter", "jump"]]))
+          .hover((el) => el.bg(t.hover))
+          .on_click((_e, cx) => actions.jump(i, cx))
+          .child(div().flex_1().truncate().child(a.line ? `${a.file}:${a.line}` : a.file))
+          .child(div().w(240).truncate().text_color(t.muted).child(a.text)))))
+      .child(h_flex().flex_none().justify_end().gap(8).items_center()
+        .child(hintKeys([["↑↓", "choose"], ["Enter", "jump"]], t))
         .child(button("list-close", "Close", "raised", (_e, cx) => actions.no(cx)))));
   }
   if (m.kind === "info") {
@@ -320,29 +342,31 @@ export function modal(m, s, t, inputEl, actions) {
     ];
     return scrim().child(popupPanel(520)
       .child(popupTitle("Review info"))
-      .children(lines.map((l) => div().text_color(t.muted).child(l)))
-      .child(h_flex().justify_end().gap(8).items_center()
-        .child(hintKeys([["Enter", "close"]]))
+      .child(popupBody("revue-info").children(lines.map((l) => div().text_color(t.muted).child(l))))
+      .child(h_flex().flex_none().justify_end().gap(8).items_center()
+        .child(hintKeys([["Enter", "close"], ["Esc", "close"]], t))
         .child(button("info-close", "Close", "raised", (_e, cx) => actions.no(cx)))));
   }
-  if (m.kind === "help") {
-    return scrim().child(popupPanel(560)
-      .child(popupTitle("Keys"))
-      .child(v_flex().gap(4).children(BINDINGS.map((b) =>
-        h_flex().gap(8).items_center()
-          .child(keycap((b.keys ?? b.chars).join(" / ")))
-          .child(div().text_size(SMALL).text_color(t.muted).child(b.action.replaceAll("_", " "))))))
-      .child(h_flex().justify_end().gap(8).items_center()
-        .child(hintKeys([["Enter", "close"]]))
-        .child(button("help-close", "Close", "raised", (_e, cx) => actions.no(cx)))));
-  }
   if (m.kind === "confirm") {
+    const verb = m.action === "reload" ? "Reload" : "Discard";
     return scrim().child(popupPanel(420)
       .child(popupTitle(m.text))
-      .child(h_flex().justify_end().gap(8).text_size(12)
+      .child(h_flex().flex_none().justify_end().gap(8).text_size(12)
         .child(button("confirm-no", "Cancel", "raised", (_e, cx) => actions.no(cx)))
-        .child(button("confirm-yes", m.action === "reload" ? "Reload" : "Discard", "solid", (_e, cx) => actions.yes(cx))))
-      .child(hintKeys([["Enter", "confirm"]])));
+        .child(button("confirm-yes", verb, m.action === "reload" ? "solid" : "danger", (_e, cx) => actions.yes(cx))))
+      .child(hintKeys([["Esc", "cancel"], ["Enter", verb.toLowerCase()]], t)));
   }
   return div();
+}
+
+// A failed snapshot read: what happened, and the two ways out. The session
+// keeps the previous data, so a retry re-reads without losing annotations.
+export function errorPanel(s, t, hooks) {
+  return v_flex().flex_1().items_center().justify_center().gap(8).px(24)
+    .child(div().font_semibold().text_color(t.foreground).child("Could not load the review"))
+    .child(div().text_size(SMALL).text_color(t.muted).text_center().child(s.error ?? ""))
+    .child(h_flex().gap(8).items_center()
+      .child(button("error-retry", "Retry", "solid", (_e, cx) => hooks.onRetry(cx)))
+      .child(button("error-close", "Close", "raised", (_e, cx) => hooks.onClose(cx))))
+    .child(hintKeys([["Enter", "retry"]], t));
 }

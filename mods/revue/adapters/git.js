@@ -1,12 +1,31 @@
 // git.js: every git read behind one runner. Read-only flags keep the reads
-// from refreshing the index or racing the agent's own git. `on` runs the
-// command on the space's machine when it is remote.
+// from refreshing the index or racing the agent's own git; quotePath=false
+// keeps UTF-8 names raw instead of octal-quoted. `on` runs the command on the
+// space's machine when it is remote.
 import { exec, readTextFile } from "herdr";
 
-const READ_ONLY = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+const READ_ONLY = [
+  "--no-optional-locks",
+  "-c", "core.fsmonitor=false",
+  "-c", "diff.autoRefreshIndex=false",
+  "-c", "core.quotePath=false",
+];
+
+// Herdr caps exec output at 8 MiB and readTextFile at 1 MiB. A read at the
+// cap is refused or truncated — either way it cannot be reviewed whole, so
+// it fails loudly instead of silently showing half a diff or an empty file.
+const EXEC_LIMIT = 8 * 1024 * 1024;
 
 export function git(args, cwd, on) {
   return exec("git", [...READ_ONLY, ...args], { cwd, on });
+}
+
+function checked(r, what) {
+  if (r.code !== 0) throw new Error(r.stderr?.trim() || `${what} failed`);
+  if (r.stdout.length >= EXEC_LIMIT - 1024) {
+    throw new Error(`${what} exceeds Herdr's 8 MiB output limit — narrow the filter, or commit or stash some changes`);
+  }
+  return r.stdout;
 }
 
 // The repository root for a folder, or null outside a repository.
@@ -21,11 +40,9 @@ export async function resolveRoot(folder, on) {
 }
 
 export async function currentBranch(root, on) {
-  const r = await git(["branch", "--show-current"], root, on);
-  const name = r.stdout.trim();
+  const name = checked(await git(["branch", "--show-current"], root, on), "git branch").trim();
   if (name) return name;
-  const h = await git(["rev-parse", "--short", "HEAD"], root, on);
-  return h.stdout.trim() || "HEAD";
+  return checked(await git(["rev-parse", "--short", "HEAD"], root, on), "git rev-parse").trim() || "HEAD";
 }
 
 // The snapshot for a diff mode: name-status marks and the full-context diff.
@@ -35,19 +52,19 @@ export async function loadDiff(root, on, filter) {
     git(["diff", "--name-status", "-M", "-z", ...cached], root, on),
     git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=1000000", "-M", ...cached], root, on),
   ]);
-  return { nameStatus: marks.stdout, diff: diff.stdout };
+  return { nameStatus: checked(marks, "git diff --name-status"), diff: checked(diff, "The diff") };
 }
 
 export async function untrackedFiles(root, on) {
-  const r = await git(["ls-files", "--others", "--exclude-standard", "-z"], root, on);
-  return r.stdout.split("\0").filter(Boolean);
+  return checked(await git(["ls-files", "--others", "--exclude-standard", "-z"], root, on), "git ls-files").split("\0").filter(Boolean);
 }
 
 export async function trackedFiles(root, on) {
-  const r = await git(["ls-files", "-z"], root, on);
-  return r.stdout.split("\0").filter(Boolean);
+  return checked(await git(["ls-files", "-z"], root, on), "git ls-files").split("\0").filter(Boolean);
 }
 
 export async function readFile(root, path, on) {
-  return (await readTextFile(`${root}/${path}`, { on })) ?? "";
+  const text = await readTextFile(`${root}/${path}`, { on });
+  if (text === null) throw new Error(`Could not read ${path}: it is missing, or larger than Herdr's 1 MiB read limit`);
+  return text;
 }

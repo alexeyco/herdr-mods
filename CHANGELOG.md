@@ -10,5 +10,5 @@ Contributors add a line under "Unreleased" in the same PR as the change. The mai
 
 ### Added
 
-- Initial mod: review unstaged, staged or all tracked files in a hierarchical tree, annotate lines and files with revdiff's keys, and deliver the annotations to the tab's agent on quit.
+- Initial mod: review unstaged, staged or all tracked files in a hierarchical tree, annotate lines and files with a compact keymap, and deliver the annotations to the tab's agent on quit.
 - Overlay open mode, `Cmd+Shift+R` launch, `docs/spec.md` behavior contract, `RECIPE.md` install recipe.

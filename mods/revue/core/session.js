@@ -31,6 +31,10 @@ export class ReviewSession {
     this.hideReviewed = false;
     this.pendingJump = null;
     this.loading = true;
+    this.refreshing = false;
+    this.error = null;
+    this.unreadable = new Set();
+    this.lostFiles = [];
     this.view = { collapsed: false, compact: false, wrap: false, tree: true, lineNumbers: true, hunkCollapsed: new Set() };
   }
 
@@ -42,9 +46,20 @@ export class ReviewSession {
     await this.reload();
   }
 
+  // A refresh keeps the previous snapshot on screen: `loading` covers the
+  // first open only, `refreshing` drives the quiet indicator. A failed read
+  // leaves the old data in place and reports through `error`.
   async reload() {
-    this.loading = true;
-    const snap = await this.g.snapshot(this.source, this.filter, this.untracked);
+    this.error = null;
+    this.refreshing = true;
+    if (!this.files.size) this.loading = true;
+    let snap;
+    try {
+      snap = await this.g.snapshot(this.source, this.filter, this.untracked);
+    } catch (e) {
+      this.fail(e.message);
+      return;
+    }
     this.branch = snap.branch;
     const files = new Map();
     if (this.filter === "all") {
@@ -58,24 +73,45 @@ export class ReviewSession {
         files.set(file.path, file);
       }
       for (const [path, content] of snap.untracked) {
-        const file = fileAsAdded(path, content);
+        const file = fileAsAdded(path, content ?? "");
         file.status = "?";
         files.set(path, file);
       }
     }
     this.files = files;
+    this.unreadable = new Set(snap.unreadable ?? []);
     this.view.hunkCollapsed.clear();
     this.rebuildTree();
     if (!this.selected || !files.has(this.selected)) this.selected = this.order[0] ?? null;
     if (this.selected) await this.ensureContent(this.selected);
     this.buildDiffRows();
+    // Annotations are kept across a reload, but a file that left the snapshot
+    // can no longer quote its lines: the view warns about these.
+    const annotated = new Set(this.annotations.list().map((a) => a.file));
+    this.lostFiles = [...annotated].filter((p) => !files.has(p)).sort();
     this.loading = false;
+    this.refreshing = false;
+  }
+
+  fail(message) {
+    this.error = message;
+    this.loading = false;
+    this.refreshing = false;
   }
 
   async ensureContent(path) {
     const file = this.files.get(path);
     if (!file?.lazy) return;
-    const content = await this.g.content(this.source, path);
+    let content;
+    try {
+      content = await this.g.content(this.source, path);
+    } catch {
+      this.unreadable.add(path);
+      file.lazy = false;
+      file.newContent = [];
+      file.oldContent = [];
+      return;
+    }
     const lines = content === "" ? [] : content.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     file.newContent = lines;
@@ -107,6 +143,12 @@ export class ReviewSession {
     const rows = [];
     if (!file) {
       this.diffRows = rows;
+      this.diffCursor = 0;
+      return;
+    }
+    if (this.unreadable.has(this.selected)) {
+      this.diffRows = [{ kind: "unreadable" }];
+      this.diffCursor = 0;
       return;
     }
     // Syntax runs per row: the old and new
@@ -143,30 +185,36 @@ export class ReviewSession {
       if (!afterLine.has(at)) afterLine.set(at, []);
       afterLine.get(at).push(a);
     }
-    const comments = (lineNo, hi) => {
-      for (const a of afterLine.get(lineNo) ?? []) rows.push({ kind: "comment", text: a.text, hi });
+    // A comment reads after the line it names, on its own side: a "+" note
+    // on new line 2 must not also appear after old line 2. Context rows
+    // carry both sides, so they accept any note addressed to their number
+    // (a hunk range may end on a context line).
+    const comments = (lineNo, hi, type) => {
+      for (const a of afterLine.get(lineNo) ?? []) {
+        if (a.type === type || type === " ") rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
+      }
     };
-    for (const a of this.annotations.list()) if (a.line === 0 && a.file === this.selected) rows.push({ kind: "comment", text: a.text, hi: -1, file: true });
+    for (const a of this.annotations.list()) if (a.line === 0 && a.file === this.selected) rows.push({ kind: "comment", text: a.text, hi: -1, line: 0, type: "file", file: true });
     if (!file.hunks.length) {
       (file.newContent ?? []).forEach((text, i) => {
         const c = prep({ type: " ", text, oldLine: i + 1, newLine: i + 1 }, -1);
-        rows.push(this.view.split ? { kind: "pair", left: null, right: c, hi: -1 } : { kind: "line", ...c });
-        comments(i + 1, -1);
+        rows.push({ kind: "line", ...c });
+        comments(i + 1, -1, " ");
       });
     } else if (this.view.collapsed) {
       const changed = new Map();
       for (const h of file.hunks) for (const l of h.lines) if (l.type !== " " && l.newLine) changed.set(l.newLine, l.type);
       (file.newContent ?? []).forEach((text, i) => {
         const c = prep({ type: changed.get(i + 1) ?? " ", text, oldLine: null, newLine: i + 1 }, -1);
-        rows.push(this.view.split ? { kind: "pair", left: null, right: c, hi: -1 } : { kind: "line", ...c });
-        comments(i + 1, -1);
+        rows.push({ kind: "line", ...c });
+        comments(i + 1, -1, c.type);
       });
     } else {
       file.hunks.forEach((h, hi) => {
         const nums = h.lines.filter((l) => l.newLine).map((l) => l.newLine);
         if (this.view.hunkCollapsed.has(hi)) {
           rows.push({ kind: "folded", hi, count: h.lines.length });
-          for (const a of anns) if (a.line >= nums[0] && a.line <= nums[nums.length - 1]) rows.push({ kind: "comment", text: a.text, hi });
+          for (const a of anns) if (a.line >= nums[0] && a.line <= nums[nums.length - 1]) rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
           return;
         }
         let lines = h.lines;
@@ -180,16 +228,31 @@ export class ReviewSession {
         }
         for (const l of lines) {
           rows.push({ kind: "line", ...prep(l, hi) });
-          comments(l.type === "-" ? l.oldLine : l.newLine, hi);
+          comments(l.type === "-" ? l.oldLine : l.newLine, hi, l.type);
         }
       });
     }
+    // Keep the cursor on the row it named: inserting a comment row must not
+    // slide the cursor onto a neighbour. A row that is gone (a view toggle
+    // rebuilt the list) falls back to the clamped index.
+    const cursorKey = this.diffRows[this.diffCursor] ? this.rowKey(this.diffRows[this.diffCursor]) : null;
     this.diffRows = rows;
-    this.diffCursor = Math.min(this.diffCursor, Math.max(0, rows.length - 1));
+    const at = cursorKey ? rows.findIndex((r) => this.rowKey(r) === cursorKey) : -1;
+    this.diffCursor = at >= 0 ? at : Math.min(this.diffCursor, Math.max(0, rows.length - 1));
   }
 
-  // The line a row stands for: itself when unified, the new side (else the
-  // old) when side by side. Comments and the cursor address that line.
+  // A row's stable identity: line rows by their sides' numbers, comments by
+  // the annotation they show, folds by hunk. Index keys would rename every
+  // row when a comment inserts one, and a click queued before the rebuild
+  // would land on whatever slid into that index.
+  rowKey(r) {
+    if (r.kind === "line") return `l:${r.type}:${r.oldLine ?? ""}:${r.newLine ?? ""}`;
+    if (r.kind === "folded") return `f:${r.hi}`;
+    if (r.kind === "comment") return `c:${r.line}:${r.type}:${r.hi}`;
+    return r.kind;
+  }
+
+  // The line a row stands for, or null for comments and folds.
   rowLine(r) {
     return r.kind === "line" ? r : null;
   }
@@ -212,7 +275,14 @@ export class ReviewSession {
     this.selected = path;
     this.diffCursor = 0;
     this.diffX = 0;
+    // The tree highlight names the shown file: rest the tree cursor on it
+    // whenever it is visible, so hiding or advancing never strands it.
+    const row = this.rows.findIndex((r) => r.node.path === path);
+    if (row >= 0) this.treeCursor = row;
     await this.ensureContent(path);
+    // A new file starts at the top: drop the old rows so the cursor-preserving
+    // rebuild cannot match a key from the previous file.
+    this.diffRows = [];
     this.buildDiffRows();
     this.applyPendingJump();
   }
@@ -236,7 +306,12 @@ export class ReviewSession {
 
   async stepFile(delta) {
     const i = this.order.indexOf(this.selected);
-    const next = this.order[Math.min(this.order.length - 1, Math.max(0, i + delta))];
+    // A hidden current file (the unreviewed filter just took it) leaves the
+    // tree cursor at its old slot, which now holds the following file: step
+    // from there instead of jumping back to the first file.
+    const from = i === -1 ? Math.min(this.treeCursor, this.order.length - 1) : i;
+    const step = i === -1 && delta > 0 ? 0 : delta;
+    const next = this.order[Math.min(this.order.length - 1, Math.max(0, from + step))];
     if (next) await this.select(next);
   }
 
@@ -296,11 +371,16 @@ export class ReviewSession {
       if (range) endLine = range[1];
     }
     this.annotations.set({ file: target.file, line: target.line, endLine, type: target.type, text });
+    this.buildDiffRows();
   }
 
   deleteAtCursor() {
     const r = this.cursorLine();
-    if (r && this.selected) this.annotations.delete(this.selected, this.annotationLine(r), r.type);
+    if (r && this.selected && this.annotations.delete(this.selected, this.annotationLine(r), r.type)) this.buildDiffRows();
+  }
+
+  discardAnnotations() {
+    this.annotations.clear();
   }
 
   markReviewed() {
@@ -311,7 +391,7 @@ export class ReviewSession {
     if (this.hideReviewed) this.rebuildTree();
   }
 
-  // ----- view and filters -----
+  // ----- view, filters and panes -----
 
   toggleView(key) {
     if (key === "hunk") {
@@ -326,17 +406,76 @@ export class ReviewSession {
     if (key === "collapsed" || key === "compact") this.buildDiffRows();
   }
 
+  togglePane() {
+    this.pane = this.pane === "tree" ? "diff" : "tree";
+    return this.pane;
+  }
+
+  // Returns true when the filter changed and the snapshot must be re-read.
+  setFilter(value) {
+    if (this.filter === value) return false;
+    this.filter = value;
+    return true;
+  }
+
+  // Untracked files belong to the unstaged mode only; returns true when the
+  // toggle took effect and the snapshot must be re-read.
+  toggleUntracked() {
+    if (this.filter !== "unstaged") return false;
+    this.untracked = !this.untracked;
+    return true;
+  }
+
+  toggleAnnotatedOnly() {
+    this.annotatedOnly = !this.annotatedOnly;
+    this.rebuildTree();
+  }
+
+  toggleHideReviewed() {
+    this.hideReviewed = !this.hideReviewed;
+    this.rebuildTree();
+  }
+
+  // A click on a tree row: move the cursor, fold a folder, or name the file
+  // to select. Returns the path the view should select, or null.
+  clickTree(path) {
+    const i = this.rows.findIndex((r) => r.node.path === path);
+    if (i === -1) return null;
+    this.treeCursor = i;
+    this.pane = "tree";
+    const node = this.rows[i].node;
+    if (node.dir) {
+      this.toggleFolder(node.path);
+      return null;
+    }
+    return node.path;
+  }
+
+  // A click on a diff row, by its stable key. A key that no longer names a
+  // row — the list rebuilt since the press — is ignored.
+  clickDiff(key) {
+    const i = this.diffRows.findIndex((r) => this.rowKey(r) === key);
+    if (i === -1) return;
+    const row = this.diffRows[i];
+    if (row.kind === "line") {
+      this.diffCursor = i;
+      this.pane = "diff";
+    } else if (row.kind === "folded") {
+      this.diffCursor = i;
+      this.toggleView("hunk");
+    }
+  }
+
+  // Horizontal scroll stays inside the longest line: past it there is only
+  // blank space.
   scrollHorizontal(delta) {
-    this.diffX = Math.max(0, this.diffX + delta);
+    let longest = 0;
+    for (const r of this.diffRows) if (r.kind === "line" && r.text.length > longest) longest = r.text.length;
+    this.diffX = Math.min(longest, Math.max(0, this.diffX + delta));
     if (delta > 0) this.pane = "diff";
   }
 
   // ----- delivery -----
-
-  pickerMatches(value) {
-    const q = value.trim().toLowerCase();
-    return q ? this.order.filter((p) => p.toLowerCase().includes(q)) : this.order;
-  }
 
   message() {
     const contents = new Map([...this.files].map(([p, f]) => [p, { newContent: f.newContent ?? [], oldContent: f.oldContent ?? [] }]));
