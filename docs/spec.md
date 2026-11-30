@@ -102,6 +102,15 @@ The system SHALL show a hierarchical directory tree with collapsible folders ins
 - **THEN** the active pane flips between tree and diff, and its cursor is revealed on screen
 - **AND** with the keys.json `mod:revue` section installed, `Tab` arrives as the `pane` command and flips panes the same way; a bare Tab without that section stays the window's own focus traversal
 
+### Focus indication
+
+The system SHALL keep the tree cursor legible when the diff holds focus (a dimmer fill) and bright when the tree holds focus, and SHALL outline the focused pane with the accent colour while the unfocused pane's border matches the surface, so only the focused pane reads as active.
+
+#### Unfocused tree cursor
+
+- **WHEN** the diff pane holds focus
+- **THEN** the tree cursor row keeps a dim fill and the diff pane carries the accent outline
+
 ### Pane header and tree root
 
 The system SHALL name its pane `revue` and SHALL show the repository path as the file tree's root row — muted like the agent window's cwd and home-relative (`/Users/x/…`, `/home/x/…` → `~/…`), like a file picker's root. Herdr's pane header is a single bright string, so the path lives in the tree, not the header. The branch reads in the info popup; the footer's right hint carries the refreshing state, the file/reviewed counts and what a close will send.

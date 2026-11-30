@@ -54,6 +54,8 @@ function treePane(s, t, h, hooks, icons) {
     .flex_1()
     .min_w(0)
     .h(h)
+    .border(1)
+    .border_color(s.pane === "tree" ? t.accent : t.surface)
     .child(treeBar(s, t, hooks))
     .child(h_flex().h(20).flex_none().px(8).items_center()
       .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap()
@@ -79,7 +81,8 @@ function treePane(s, t, h, hooks, icons) {
 }
 
 function treeRow(s, t, node, depth, index, icons) {
-  const marked = index === s.treeCursor && s.pane === "tree";
+  const cursor = index === s.treeCursor;
+  const marked = cursor && s.pane === "tree";
   const open = !s.collapsed.has(node.path);
   const comments = node.dir ? 0 : s.annotations.countFor(node.path);
   return h_flex()
@@ -92,7 +95,10 @@ function treeRow(s, t, node, depth, index, icons) {
     .items_center()
     .text_size(12)
     .when(marked, (el) => el.bg(t.selected))
-    .when(!marked, (el) => el.hover((e) => e.bg(t.hover)))
+    // Without focus the cursor still reads, dimmer (Zed keeps the active
+    // entry legible but quiet when the panel is not focused).
+    .when(cursor && !marked, (el) => el.bg(t.hover))
+    .when(!cursor, (el) => el.hover((e) => e.bg(t.hover)))
     // A folder leads with its chevron slot; a file leads with its icon in
     // that same column, so a nested file's icon
     // sits under its parent folder's icon, not a slot further right.
@@ -140,6 +146,8 @@ function diffPane(s, t, h, hooks, icons, editing, editEl, diffW, editScroll) {
   const emptyTitle = s.selected ? "No changes in this file"
     : s.order.length ? "Select a file in the tree" : "No changes in this mode";
   return v_flex().flex_1().min_w(0).h(h)
+    .border(1)
+    .border_color(s.pane === "diff" ? t.accent : t.surface)
     .font_family(codeFont())
     .text_size(codeSize())
     .on_size_change((size, cx) => hooks.onDiffSize(size, cx))
