@@ -1,0 +1,23 @@
+{
+  "$schema": "./mod.schema.json",
+  "version": "0.1.0",
+  "place": "none",
+  "title": "Revue",
+  "focusable": true,
+  "overlay": {
+    "kind": "window",
+    "width": 0.92,
+    "height": 0.92,
+    "frame": "none"
+  },
+  "palette": [
+    {
+      "title": "Revue: review changes",
+      "command": "mod.open",
+      "args": {
+        "name": "revue"
+      },
+      "words": "review diff annotate comments"
+    }
+  ]
+}
