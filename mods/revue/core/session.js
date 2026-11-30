@@ -134,7 +134,12 @@ export class ReviewSession {
     this.order = paths.slice().sort((a, b) => a.localeCompare(b));
     this.tree = buildTree(paths);
     this.rows = flattenTree(this.tree, this.collapsed);
-    this.treeCursor = Math.min(this.treeCursor, Math.max(0, this.rows.length - 1));
+    // The highlight names the shown file whenever it is visible: any filter
+    // rebuild rests the cursor on it, not on whatever row its old index
+    // happened to keep. A file the filter hides leaves the clamped index.
+    const at = this.selected ? this.rows.findIndex((r) => r.node.path === this.selected) : -1;
+    if (at >= 0) this.treeCursor = at;
+    else this.treeCursor = Math.min(this.treeCursor, Math.max(0, this.rows.length - 1));
   }
 
   toggleFolder(path) {
@@ -404,6 +409,33 @@ export class ReviewSession {
     if (!path) return;
     this.reviewed.has(path) ? this.reviewed.delete(path) : this.reviewed.add(path);
     if (this.hideReviewed) this.rebuildTree();
+  }
+
+  // ----- persistence -----
+
+  // A plain, storage-ready picture of the review: what is unsent now.
+  serialize() {
+    return {
+      annotations: this.annotations.list().map(({ file, line, endLine, type, text }) => ({ file, line, endLine, type, text })),
+      reviewed: [...this.reviewed],
+    };
+  }
+
+  // Restores a saved picture before the first reload, so annotations read
+  // inline and lost-file detection see them from the start.
+  restore(state) {
+    if (!state) return;
+    for (const a of state.annotations ?? []) this.annotations.set(a);
+    for (const p of state.reviewed ?? []) this.reviewed.add(p);
+  }
+
+  // After a delivery: the review starts fresh, marks and all.
+  clearReview() {
+    this.annotations.clear();
+    this.reviewed.clear();
+    this.pendingJump = null;
+    this.rebuildTree();
+    this.buildDiffRows();
   }
 
   // ----- view, filters and panes -----

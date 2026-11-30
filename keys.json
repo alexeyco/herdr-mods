@@ -1,5 +1,14 @@
 {
   "global": {
-    "cmd-shift-r": "mod.open:revue"
+    "cmd-shift-r": {
+      "command": "tab.new",
+      "args": {
+        "mod": "revue",
+        "name": "Revue"
+      }
+    }
+  },
+  "mod:revue": {
+    "tab": "revue.pane"
   }
 }

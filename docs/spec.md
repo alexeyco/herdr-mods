@@ -2,48 +2,49 @@
 
 ## Purpose
 
-Revue lets a person review the git changes an agent made in the current Herdr tab — or any tracked file on a clean branch — annotate lines or files, and hand the annotations to that tab's agent as one message on quit.
+Revue lets a person review the git changes an agent made in a Herdr tab — or any tracked file on a clean branch — annotate lines or files, and hand the annotations to that tab's agent as one message when the review tab closes. The review lives in its own tab.
 
 ## Global Constraints
 
 - Platforms: macOS, Windows, Linux. Git repositories only.
-- Launch: `mod.open` with `name: revue` (palette entry "Revue: review changes"); global key `cmd-shift-r` installed via `keys.json`.
+- Launch: global key `cmd-shift-r` installed via `keys.json` as `{"command": "tab.new", "args": {mod: revue, name: Revue}}`, and the palette entry "Revue: review in a tab" for the same; the tab is shown and focused at once. The keys.json `mod:revue` section binds `tab` to `revue.pane`, which flips the review's panes.
 - Settings: `filter` ∈ {`unstaged`, `staged`, `all`}, default `unstaged`. The modes also answer to `1`, `2`, `3`; the unreviewed filter to `F` — Revue's additions to the keymap. Described once in `mod.schema.json`, defaults in `DEFAULT_SETTINGS`, kept in step by a test.
 - The diff and file contents are a snapshot taken at open; `R` re-reads them; nothing refreshes live.
 - The keymap is Revue's own: the bindings in `core/keys.js` and the scenarios below; navigation is arrows-only (no vim letter motions), and the exclusions in Out of Scope stay unbound.
 - Annotations are single-line text; the marker is the mod's comment icon; annotating an already annotated line replaces the previous annotation, and submitting an emptied editor removes it.
 - Context in the delivered message: exactly the annotated line(s), taken from the snapshot — no surrounding lines.
 - Message entries: files in alphabetical order, annotations ascending by line; headers `## path:LINE (TYPE)`, `## path:LINE-END (TYPE)`, `## path (file-level)`; TYPE is `+` or `-`, and a context line omits the type parentheses entirely (`## path:LINE`).
-- Delivery: one message to the first agent of the source tab, only when annotations exist.
+- Delivery: one message to the first agent of the source tab when the review tab closes, only when annotations exist.
 - UI copy and documentation in English.
 
 ## Requirements
 
 ### Launch
 
-The system SHALL open a review of the focused tab's repository when `mod.open` runs with `name: revue`, bound to that tab and its first agent.
+The system SHALL open the review of the calling space's repository, bound to that space's agent, in its own tab named Revue. The copy resolves its source at start from the shown space — the space the copy was created in, i.e. the caller's — taking that space's agent (other than the copy's own tab; with several agents, the tab this review last bound there, else the picker) and the repository at that agent pane's live cwd (the space folder only as fallback); failing that from the live draft, otherwise from the last bound source (kept apart from the draft so closing a pass never forgets the tab); with none of these it offers a picker of agents. It lives until the person closes it through Herdr.
 
 #### Open from a tab with an agent
 
-- **WHEN** `mod.open:revue` runs while the focused tab has an agent and its cwd (or the space folder) is a git repository
-- **THEN** the review opens as an overlay over the current tab with the configured filter applied
+- **WHEN** `Cmd+Shift+R` or the palette entry runs while the focused tab has an agent and its cwd (or the space folder) is a git repository
+- **THEN** a Revue tab opens against that agent and repository with the configured filter applied
 - **AND** the diff snapshot is taken at that moment, even if the agent is still working
 
-#### No agent in the tab
+#### Nothing to bind
 
-- **WHEN** `mod.open:revue` runs while the focused tab has no agent
-- **THEN** an error notification is shown ("No agent in this tab — review comments would have nowhere to go.") and nothing opens
+- **WHEN** the copy starts with no bindable agent in the shown space (none, or several with none remembered), no live draft and no remembered source
+- **THEN** a popup lists the focused space's agents first, then the rest, each named by space and tab; `↑`/`↓` chooses and `Enter` or a click binds and opens it, at the agent pane's live cwd
+- **AND** `Esc` dismisses the picker to the error panel, whose `Enter` retries once a source is in sight
 
 #### Not a git repository
 
 - **WHEN** the resolved folder is not a git repository
-- **THEN** an error notification is shown ("Not a git repository") and nothing opens
+- **THEN** the error panel names it ("Not a git repository") and Retry answers
 
 #### Snapshot read fails at open
 
-- **WHEN** the overlay opened but the first snapshot read fails (git missing, a remote machine unreachable, the diff over Herdr's 8 MiB output limit)
-- **THEN** the overlay shows an error panel naming the failure, with Retry (`Enter`) and Close (`q`); it never strands the person on "Loading…"
-- **AND** Close with annotations present asks before discarding them, exactly as `Q` does
+- **WHEN** the source resolved but the first snapshot read fails (git missing, a remote machine unreachable, the diff over Herdr's 8 MiB output limit)
+- **THEN** the pane shows an error panel naming the failure with Retry (`Enter`); it never strands the person on "Loading…"
+- **AND** the tab itself closes through Herdr, never through the panel
 
 ### Filter modes
 
@@ -99,6 +100,7 @@ The system SHALL show a hierarchical directory tree with collapsible folders ins
 
 - **WHEN** the user presses `ctrl-p` or clicks the footer's `ctrl-p` keycap
 - **THEN** the active pane flips between tree and diff, and its cursor is revealed on screen
+- **AND** with the keys.json `mod:revue` section installed, `Tab` arrives as the `pane` command and flips panes the same way; a bare Tab without that section stays the window's own focus traversal
 
 ### Diff view
 
@@ -210,7 +212,7 @@ The system SHALL re-read the diff snapshot on `R`, keeping annotations and revie
 #### Reload failures and lost files
 
 - **WHEN** a snapshot read fails (git missing, a remote machine unreachable, the diff over Herdr's 8 MiB output limit)
-- **THEN** the previous data stays, and an error panel names the failure with Retry (`Enter`) and Close (`q`, asking first when annotations exist)
+- **THEN** the previous data stays, and an error panel names the failure with Retry (`Enter`); closing the tab still delivers annotations from the kept data, and the tab leaves through Herdr
 - **AND** the error panel owns the keyboard and still answers the mode keys (`1`/`2`/`3`) and `u`: an oversized diff is narrowed without leaving the panel
 - **AND** when an annotated file left the snapshot, a warning names the files: their annotations are kept but can no longer quote lines
 - **AND** a file that cannot be read (missing, or over Herdr's 1 MiB read limit) stays in the tree with a placeholder row instead of silent empty content, and a warning names the count
@@ -231,63 +233,70 @@ The system SHALL hide reviewed files from the tree while the unreviewed filter i
 
 ### Key hints
 
-The system SHALL draw every displayed key or combination as a keycap (raised, bordered, 18px), and the footer's actionable keycaps SHALL run their action on click. The footer is dynamic: while editing it shows Enter/Esc, otherwise q/Q/R, ctrl-p (pane), a (comment) plus what Space does in the active pane (mark reviewed, or reviewed + next file in the diff). Switcher buttons carry no keycap in their label; their key shows in a hover tooltip.
+The system SHALL draw every displayed key or combination as a keycap (raised, bordered, 18px), and the footer's actionable keycaps SHALL run their action on click. The footer is dynamic: while editing it shows Enter/Esc, otherwise R, the pane key (Tab when the keys.json `mod:revue` section is installed, else ctrl-p), a (comment) plus what Space does in the active pane (mark reviewed, or reviewed + next file in the diff); the right hint names the counts and what closing the tab will send. The pane key is read from the live keymap, so the footer never teaches an unbound key. Switcher buttons carry no keycap in their label; their key shows in a hover tooltip.
 
 #### Footer keys
-- **WHEN** the user clicks the `q` keycap in the footer
-- **THEN** the review quits with delivery, exactly as pressing `q`
+- **WHEN** the user clicks the `R` keycap in the footer
+- **THEN** the snapshot re-reads, exactly as pressing `R`
 
-### Closing the review
+### Leaving the review
 
-The system SHALL close the review through `q` or `Q`, or the error panel's Close when a snapshot failed; no other key or click inside the review dismisses it.
+The system SHALL never close the review itself: closing the tab delivers the unsent annotations and ends the pass, and the tab leaves through Herdr; no key or click inside the review dismisses it.
 
-#### Launch key toggles
+#### Reopening
 
-- **WHEN** the launch key or the palette entry runs while the review is open
-- **THEN** Herdr's `mod.open` closes the overlay without delivery and unsent annotations are lost; the mod cannot intercept its own launch command
+- **WHEN** the key or palette entry runs while a review tab is already open
+- **THEN** Herdr opens another tab; the copies share the one draft store (per-copy keys are known debt)
 
 #### Esc closes popups, never the review
 
 - **WHEN** `Esc` is pressed with one of the mod's popups open
 - **THEN** the popup closes (a confirmation is cancelled, nothing is discarded or reloaded)
 - **AND** with the inline editor open, `Esc` cancels only the edit
-- **AND** at top level `Esc` is inert: the review stays open, so Herdr's native dismissal can never drop the annotations
-- **AND** while one of the mod's popups or the error panel is on screen, no key reaches Herdr at all: a `q` over a popup never dismisses the overlay
+- **AND** at top level `Esc` is inert: the review keeps its surface and its keys
+- **AND** while one of the mod's popups or the error panel is on screen, no key reaches Herdr at all: a stray key over a popup never closes the review tab
 
-#### Click beside the review
+### Draft store
 
-- **WHEN** the user clicks outside the review overlay
-- **THEN** the review stays open
+The unsent review SHALL live in the shared `revue.draft` key (`{source, state}`): a successful open records the source, every annotation write, deletion and mark rewrites it, a delivery or a discard clears it.
 
-### Quit with delivery
+The last bound source SHALL live apart in `revue.source`, written on every successful open and never cleared by closing: a tab-born copy resolves from it even when the draft is gone.
 
-The system SHALL deliver all annotations to the source tab's first agent on `q` and close the review.
+A copy whose focused tab holds no agent opens against the draft's source when that agent is alive; without a live draft it shows the error panel and retries on `Enter`.
 
-#### Quit with annotations
+#### Draft answers a copy born away from its source
 
-- **WHEN** `q` is pressed with annotations present
-- **THEN** one message in the agreed format is sent to the agent and the review closes
-- **AND** while the send is in flight the footer reads "sending…", and `q`, `Q` and `R` wait: a second press never sends twice
+- **WHEN** a copy starts with no agent in the focused tab while the draft names a live one
+- **THEN** the review opens against the draft's source with its annotations and marks restored
 
-#### Quit without annotations
+#### The draft dies with the review
 
-- **WHEN** `q` is pressed with no annotations
-- **THEN** the review closes silently, nothing is sent
+- **WHEN** annotations are delivered or discarded
+- **THEN** the draft is cleared and the next open starts empty
 
-#### Agent gone
+#### A native teardown keeps the notes
 
-- **WHEN** `q` is pressed but the source tab's agent no longer exists
-- **THEN** an error notification is shown, the review stays open, and no annotations are lost
+- **WHEN** Herdr closes the review tab while annotations are unsent
+- **THEN** the notes and marks are already in the draft, and the next open restores them
 
-### Discard quit
+### Delivery on close
 
-The system SHALL discard all annotations on `Q` after a confirmation ("Discard N comment(s)?"), closing without sending anything. With no annotations there is nothing to confirm: `Q` closes silently, as `q` does.
+The system SHALL deliver all annotations to the source tab's first agent when the review tab closes, within the host's short close deadline; a pass with nothing to send simply ends. There is no send or discard key.
 
-#### Discard with confirmation
+#### Close with annotations
 
-- **WHEN** the user presses `Q` and confirms (`Enter` or the Discard button)
-- **THEN** all annotations are discarded and the review closes without sending anything
-- **AND** `Esc` or Cancel closes the confirmation with the annotations intact: the destructive commit always has a keyboard-safe way out
+- **WHEN** the review tab closes with annotations present and the agent alive
+- **THEN** one message in the agreed format is sent and the draft is cleared
+
+#### Close without annotations
+
+- **WHEN** the review tab closes with no annotations
+- **THEN** the draft is cleared: reviewed marks end with the pass
+
+#### The send misses or the agent is gone
+
+- **WHEN** the send fails, misses the close deadline, or the agent no longer exists
+- **THEN** the draft keeps the notes and marks; the next open restores them and the next close retries
 
 ### Comment message format
 
@@ -314,16 +323,16 @@ The system SHALL apply `filter` from the installed `mod.json` at open; Herdr rel
 
 ## Out of Scope
 
-- Opening the review in its own tab; the overlay is the only surface.
+- A second surface: the review is its tab only; no overlay, no dialog, no docked layout block.
 - File picker (`P`): the tree, `n`/`p` and the annotation list cover navigation.
 - Help popup (`?`): the footer and the popup hints teach the keys in context.
-- Tab pane flip: the window's focus traversal owns Tab and Shift-Tab before any mod handler; `ctrl-p` flips panes instead.
 - File stepping (`n`/`N`/`p`): tree navigation, annotation jumps and the filters cover moving between files.
 - Ref comparison (`base..against`) and a combined staged+unstaged mode.
 - Editor integration (`e`, `Ctrl+E`) and multi-line annotations.
 - Search (`/`, match navigation); `n`/`N` navigate files only.
 - Blame (`B`), word-diff (`W`), themes (`T`), vim-motion preset, and the vim letter motions (`j/k/h/l/J/K`, Ctrl+d/u): arrows only.
 - Flush without quit (`O`) and review history saving.
+- A send or discard key (`q`/`Q`): closing the tab delivers; notes are removed per line (`d`, an emptied editor).
 - `include`/`exclude`/`only` filters.
 - Side-by-side (split) diff: unified with full context is the only view in v1.
 - stdin input, file compare, annotations round-trip, `--description`.

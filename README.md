@@ -23,19 +23,20 @@ The agent follows the mod's `RECIPE.md`.
 
 ## Use
 
-Press **Cmd+Shift+R** (or run "Revue: review changes" from the palette) in a tab with an agent. The review opens as an overlay over that tab. A tab without an agent refuses to open: the annotations would have nowhere to go.
+Press **Cmd+Shift+R** in a tab with an agent (or run **"Revue: review in a tab"** from the palette). The review opens in its own tab named Revue, bound to the agent of the space you pressed from — pressing in the revue space reviews revue, in another space reviews that one. With no agent to bind — and no remembered one either — a popup lets you pick.
 
 - The tree on the left is a real directory hierarchy, resizable by dragging the divider (160–480px); the diff on the right shows the whole file, coloured by line type, and takes the remaining width.
 - The left sub-header switches filters: **Unstaged** (working tree vs index, the default, keys `1/2/3`), **Staged** (index vs HEAD), **All** (every tracked file — comment on anything, even on a clean branch). Unstaged includes untracked files by default; `u` hides or shows them; `f` shows only annotated files; `F` hides reviewed ones.
 - The right sub-header shows the file and switches **Wrap** (`w`); wrapped lines stay inside the column and follow the pane's actual width. Unified with full context is the only view.
 - `a` annotates the line under the cursor, `A` the whole file: an inline editor row opens directly under that line (Enter saves, Esc cancels the edit); annotating a line again replaces it, submitting an emptied editor deletes it, and switching the file or the mode closes an open editor. `@` lists every annotation (↑↓ chooses, Enter or click jumps to the line and reveals it), `d` deletes one, `Space` marks a file reviewed — and advances to the next file when the diff pane is active.
-- Esc closes the mod's popups (a confirmation is cancelled, nothing is lost) and cancels the edit; at top level it is inert, so the review can never be dismissed by accident. While a popup or the error panel is open, no key reaches Herdr at all. `q` and `Q` are the only ways out.
-- The diff is a snapshot taken at open; the agent may keep working. `R` re-reads it, keeping your annotations and showing a quiet "refreshing…" indicator. A failed read keeps the previous data and shows an error panel with Retry (Enter) and Close (q); the mode keys `1/2/3` and `u` still answer there, so an oversized diff is narrowed without leaving the panel; a file too large to read shows a placeholder instead of silent empty content.
-- `q` sends all annotations to the tab's agent as one message and closes; while sending, the footer reads "sending…" and a second press never sends twice. `Q` discards them after a confirmation — Esc or Cancel backs out with the annotations intact. With no annotations, `q` and `Q` close silently. The footer draws these keys as clickable keycaps.
+- Esc closes the mod's popups (a confirmation is cancelled, nothing is lost) and cancels the edit; at top level it is inert. While a popup or the error panel is open, no key reaches Herdr at all. Nothing in the review closes it — the tab leaves through Herdr.
+- The diff is a snapshot taken at open; the agent may keep working. `R` re-reads it, keeping your annotations and showing a quiet "refreshing…" indicator. A failed read keeps the previous data and shows an error panel with Retry (Enter); the mode keys `1/2/3` and `u` still answer there, so an oversized diff is narrowed without leaving the panel; a file too large to read shows a placeholder instead of silent empty content.
+- Closing the review tab sends all annotations to the tab's agent as one message — the host gives the close a short deadline in which the send can finish. A failed send or a dead agent keeps the notes in the draft: the next open restores them and the next close retries. With nothing to send, closing just ends the pass and clears the reviewed marks. The footer's right hint names what a close will carry.
+- Unsent comments live in Herdr's shared store, so a closed tab never silently eats them: the next open restores the notes and the marks. Sending or discarding clears the notes. The bound tab is remembered separately and survives closing, so reopening always knows what to review; if nothing is remembered yet, a popup lets you pick the agent.
 
 The message uses Revue's headers (`## path:LINE (TYPE)`; a context line carries no type suffix), each line entry followed by a fenced code block holding exactly the annotated line(s), then your comment.
 
-The keymap is Revue's own, contracted in the spec; navigation is arrows-only, and `ctrl-p` flips panes (Tab belongs to the window's focus traversal). The footer is dynamic: it shows the comment editor's keys while editing, otherwise q/Q/R, ctrl-p, a (comment) plus what Space does in the active pane (mark reviewed, or reviewed + next file in the diff). Not included: themes, vim-motion, editor integration, search, blame, word-diff, flush-without-quit (`O`) and review history — see [docs/spec.md](docs/spec.md) for the full contract.
+The keymap is Revue's own, contracted in the spec; navigation is arrows-only, and the pane flip is **Tab** when the keys.json `mod:revue` section is installed, else `ctrl-p` — the footer reads the live keymap and shows whichever is bound. The footer is dynamic: it shows the comment editor's keys while editing, otherwise R, the pane key, a (comment) plus what Space does in the active pane (mark reviewed, or reviewed + next file in the diff); the right hint names what closing the tab will send. Not included: themes, vim-motion, editor integration, search, blame, word-diff, flush-without-quit (`O`) and review history — see [docs/spec.md](docs/spec.md) for the full contract.
 
 ## Settings
 
@@ -54,7 +55,7 @@ mods/revue/            the code Herdr loads: main.js (the View), core/ (pure log
 tests/                 node --test files, with Herdr's API stubbed
 docs/spec.md           the behavior contract
 RECIPE.md              how to install the mod, read by the agent that installs it
-keys.json              the Cmd+Shift+R binding to merge at install
+keys.json              the Cmd+Shift+R and mod:revue bindings to merge at install
 sync.sh                copies mods/revue/ into Herdr while you work
 CHANGELOG.md           what changed, per release
 ```

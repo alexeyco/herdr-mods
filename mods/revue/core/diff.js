@@ -140,22 +140,75 @@ export function hunkRange(file, line) {
   return null;
 }
 
+// Greedy word wrap over coloured runs, returning the wrapped lines as runs.
+// One algorithm owns both the row height (wrappedLines) and what the wrap
+// view draws, so a row is never sized for a different wrap than it shows.
+// Spaces are tokens, not separators: a line's leading indent is kept on the
+// first line and internal spacing survives verbatim (code alignment);
+// continuation lines start at the column, words pack into `chars`, and an
+// overlong word hard-splits from a fresh line.
+export function wrapRuns(runs, chars) {
+  if (chars <= 0) return [runs];
+  const text = runs.map((r) => r.text).join("");
+  const kinds = [];
+  for (const r of runs) for (let i = 0; i < r.text.length; i++) kinds.push(r.kind);
+  const tokens = [];
+  let i = 0;
+  while (i < text.length) {
+    const space = text[i] === " ";
+    let j = i;
+    while (j < text.length && (text[j] === " ") === space) j++;
+    tokens.push([i, j, space]);
+    i = j;
+  }
+  const lines = [];
+  let line = [];
+  let used = 0;
+  const emit = (start, end) => {
+    let a = start;
+    while (a < end) {
+      let b = a;
+      while (b < end && kinds[b] === kinds[a]) b++;
+      const seg = { text: text.slice(a, b), kind: kinds[a] };
+      const last = line[line.length - 1];
+      if (last && last.kind === seg.kind) last.text += seg.text;
+      else line.push(seg);
+      a = b;
+    }
+  };
+  const newline = () => { lines.push(line); line = []; used = 0; };
+  for (const [start, end, space] of tokens) {
+    const w = end - start;
+    if (space) {
+      if (used === 0) {
+        // Indent belongs to the first line only; continuation lines start
+        // at the column.
+        if (lines.length === 0) { emit(start, end); used += w; }
+      } else if (used + w <= chars) {
+        emit(start, end);
+        used += w;
+      } else {
+        newline();
+      }
+      continue;
+    }
+    if (used && used + w > chars) newline();
+    if (w > chars) {
+      let off = start;
+      while (end - off > chars) { emit(off, off + chars); newline(); off += chars; }
+      emit(off, end);
+      used = end - off;
+    } else {
+      emit(start, end);
+      used += w;
+    }
+  }
+  lines.push(line);
+  return lines;
+}
+
 // Greedy word wrap line count, so wrapped rows can be sized in whole row
 // heights: the pitch stays identical to unwrapped rows.
 export function wrappedLines(text, chars) {
-  if (chars <= 0) return 1;
-  let lines = 1;
-  let used = 0;
-  for (const word of text.split(" ")) {
-    const w = word.length;
-    if (used && used + 1 + w > chars) {
-      lines++;
-      used = 0;
-    }
-    if (w > chars) {
-      lines += Math.floor((w - 1) / chars);
-      used = w % chars || chars;
-    } else used = used ? used + 1 + w : w;
-  }
-  return lines;
+  return wrapRuns([{ text, kind: null }], chars).length;
 }

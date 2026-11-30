@@ -33,7 +33,7 @@ const NAMES = [
   "ReviewSession",
   "fileIcon", "isLight",
   "tokenizeLine", "languageOf",
-  "wrappedLines",
+  "wrappedLines", "wrapRuns",
   "CHAR_W", "GUTTER_W", "LANE_W", "CELL_GAP", "textStart", "wrapChars", "rowHeightFor",
 ];
 vm.runInContext(source + `\n;Object.assign(globalThis, { ${NAMES.join(", ")} });`, sandbox, { filename: "revue-glue.js" });
@@ -46,7 +46,7 @@ const {
   ReviewSession,
   fileIcon, isLight,
   tokenizeLine, languageOf,
-  wrappedLines,
+  wrappedLines, wrapRuns,
   CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor,
 } = sandbox;
 
@@ -226,11 +226,11 @@ test("keys: the spec's actions are bound, the exclusions are not", () => {
     "next_hunk", "prev_hunk", "toggle_pane",
     "annotate_line", "annotate_file", "annotation_list", "next_annotation", "prev_annotation", "delete_annotation",
     "toggle_collapsed", "toggle_compact", "toggle_wrap", "toggle_tree", "toggle_line_numbers", "toggle_hunk",
-    "mark_reviewed", "filter_annotated", "toggle_untracked", "info", "reload", "quit", "discard_quit",
+    "mark_reviewed", "filter_annotated", "toggle_untracked", "info", "reload",
     "filter_unstaged", "filter_staged", "filter_all", "filter_reviewed",
   ];
   for (const a of expected) assert.ok(actions.has(a), `missing ${a}`);
-  for (const gone of ["theme_select", "search", "open_file_in_editor", "open_editor", "toggle_blame", "toggle_word_diff", "flush_output", "half_page_down", "half_page_up", "diff_down", "diff_up", "focus_tree", "focus_diff", "next_item", "prev_item"]) {
+  for (const gone of ["quit", "discard_quit", "theme_select", "search", "open_file_in_editor", "open_editor", "toggle_blame", "toggle_word_diff", "flush_output", "half_page_down", "half_page_up", "diff_down", "diff_up", "focus_tree", "focus_diff", "next_item", "prev_item"]) {
     assert.ok(!actions.has(gone), `excluded ${gone} is bound`);
   }
 });
@@ -478,6 +478,30 @@ test("wrappedLines: greedy word wrap counts whole lines", () => {
   assert.equal(wrappedLines("", 40), 1);
 });
 
+test("wrapRuns: the drawn lines are exactly the counted lines", () => {
+  const runs = [
+    { text: "const ", kind: "keyword" },
+    { text: "x = ", kind: null },
+    { text: "\"a b c\"", kind: "string" },
+  ];
+  const text = runs.map((r) => r.text).join("");
+  for (const chars of [6, 7, 8, 10, 40]) {
+    assert.equal(wrapRuns(runs, chars).length, wrappedLines(text, chars), `chars=${chars}`);
+  }
+  const wide = wrapRuns(runs, 40);
+  assert.equal(wide.length, 1);
+  assert.equal(wide[0].map((s) => s.text).join(""), text, "no wrap: runs and spacing unchanged");
+  assert.equal(wide[0][0].kind, "keyword", "kinds survive");
+  const ind = wrapRuns([{ text: "    const x = 1;", kind: null }], 10);
+  assert.ok(ind.length > 1);
+  assert.ok(ind[0][0].text.startsWith("    "), "first line keeps its indent");
+  assert.ok(!ind[1][0].text.startsWith(" "), "continuation lines start at the column");
+  const spaced = wrapRuns([{ text: "a  b", kind: null }], 40);
+  assert.equal(spaced[0][0].text, "a  b", "internal spacing survives verbatim");
+  const hard = wrapRuns([{ text: "x".repeat(25), kind: null }], 10);
+  assert.equal(hard.map((l) => l[0].text).join(""), "x".repeat(25), "a hard-split word loses nothing");
+});
+
 test("session: Space in the diff marks reviewed and advances", async () => {
   const s = new ReviewSession(stubGateway());
   await s.open(SOURCE, "unstaged");
@@ -569,6 +593,19 @@ test("session: selecting another file starts at the top even when row keys colli
   assert.equal(s.diffCursor, 0);
 });
 
+test("session: a filter rebuild rests the tree cursor on the shown file", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.annotate({ file: "b.js", line: 1, type: "+" }, "note");
+  s.toggleAnnotatedOnly();
+  assert.deepEqual(s.order, ["b.js"], "the filter hides the shown file");
+  s.toggleAnnotatedOnly();
+  const at = s.rows.findIndex((r) => r.node.path === "src/app.js");
+  assert.ok(at >= 0);
+  assert.equal(s.treeCursor, at, "turning the filter off brings the highlight back to the shown file");
+});
+
 test("session: clickTree folds folders and names files", async () => {
   const s = new ReviewSession(stubGateway());
   await s.open(SOURCE, "unstaged");
@@ -603,6 +640,23 @@ test("session: discardAnnotations clears through the store API", async () => {
   s.annotate({ file: "b.js", line: 1, type: "+" }, "note");
   s.discardAnnotations();
   assert.equal(s.annotations.size, 0);
+});
+
+test("session: serialize, restore and clear carry the unsent review", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  s.annotate({ file: "b.js", line: 0, type: "file" }, "whole file");
+  s.reviewed.add("src/app.js");
+  const saved = JSON.parse(JSON.stringify(s.serialize()));
+  const t = new ReviewSession(stubGateway());
+  t.restore(saved);
+  await t.open(SOURCE, "unstaged");
+  assert.equal(t.annotations.size, 2);
+  assert.ok(t.reviewed.has("src/app.js"));
+  t.clearReview();
+  assert.equal(t.annotations.size, 0);
+  assert.equal(t.reviewed.size, 0);
 });
 
 test("session: horizontal scroll clamps to the longest line", async () => {

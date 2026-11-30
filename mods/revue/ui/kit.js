@@ -177,17 +177,19 @@ export function scrim() {
 // A commit/cancel button, as Herdr's shipped confirm mod draws them. `solid`
 // is the decision's commit; `danger` marks a destructive commit with the
 // theme's own red (ansi1, the deleted-line color) instead of inventing one.
-export function button(id, label, kind, onClick) {
+// `small` is the compact tier for quiet inline surfaces, like the error panel.
+export function button(id, label, kind, onClick, small = false) {
   const t = theme();
   const danger = kind === "danger";
   const bg = kind === "solid" ? t.solid : t.raised;
   const fg = kind === "solid" ? t.solid_foreground : danger ? t.ansi1 : t.foreground;
   return h_flex()
     .id(id)
-    .h(32)
-    .px(14)
+    .h(small ? 26 : 32)
+    .px(small ? 10 : 14)
     .items_center()
-    .rounded(8)
+    .rounded(small ? 6 : 8)
+    .when(small, (el) => el.text_size(12))
     .border(1)
     .border_color(kind === "solid" ? bg : danger ? t.ansi1 : t.input)
     .bg(bg)

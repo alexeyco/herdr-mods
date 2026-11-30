@@ -5,6 +5,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, h_resizable, resizable_panel, Scrollbar } from "gpui-base";
 import { syntaxColors } from "../core/syntax.js";
+import { wrapRuns } from "../core/diff.js";
 import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor } from "../core/layout.js";
 import {
   TREE_ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
@@ -218,11 +219,11 @@ function codeCell(s, t, side, old) {
     .when(!old && side.type === "+", (el) => el.bg(diffTint(t.ansi2)))
     .when(old && side.type === "-", (el) => el.bg(diffTint(t.ansi1)))
     .when(s.view.lineNumbers, (el) => el
-      .child(div().w(cs * GUTTER_W).flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
+      .child(div().w(cs * GUTTER_W).h_full().flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
         .text_color(side.type === "-" ? tint(t.ansi1, "cc") : t.dim)
         .when(side.type === "-", (e) => e.bg(tint(t.ansi1, "30")))
         .child(side.oldLine == null ? "" : String(side.oldLine)))
-      .child(div().w(cs * GUTTER_W).flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
+      .child(div().w(cs * GUTTER_W).h_full().flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
         .text_color(side.type === "+" ? tint(t.ansi2, "cc") : t.dim)
         .when(side.type === "+", (e) => e.bg(tint(t.ansi2, "30")))
         .child(side.newLine == null ? "" : String(side.newLine))))
@@ -230,13 +231,14 @@ function codeCell(s, t, side, old) {
     .child(
       s.view.wrap
         ? div().flex_1().min_w(0).child(
-            h_flex().flex_wrap()
-              .children(runs.map((run) =>
+            v_flex().children(wrapRuns(runs, chars).map((line) =>
+              h_flex().h(rowHeight()).children(line.map((run) =>
                 div()
-                  .whitespace_normal()
+                  .flex_none()
+                  .whitespace_nowrap()
                   .line_height(`${rowHeight()}px`)
                   .text_color(SYNTAX[run.kind] ?? base)
-                  .child(run.text || " "))),
+                  .child(run.text || " "))))),
           )
         : div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(
             h_flex().ml(-(s.diffX * cs * CHAR_W))
@@ -283,14 +285,16 @@ function diffRow(s, t, r, index, chars, editing) {
 }
 
 // The footer: every key the review answers to, in a keycap, clickable.
-export function statusBar(s, t, hooks, editing, sending) {
+export function statusBar(s, t, hooks, editing, paneKey) {
   // The footer teaches the keys that matter right now: the comment editor's
-  // keys while editing, otherwise quit/discard/reload plus what Space does
-  // in the active pane.
+  // keys while editing, otherwise reload plus what Space does in the active
+  // pane. Delivery has no key: closing the tab sends, and the right hint
+  // names what that close will carry. The pane key comes from the live
+  // keymap (Tab when installed, else ctrl-p).
   const items = editing
     ? [["Enter", "save", null], ["Esc", "cancel", null]]
-    : [["q", "send", "quit"], ["Q", "discard", "discard_quit"], ["R", "reload", "reload"],
-      ["ctrl-p", "pane", "toggle_pane"], ["a", "comment", "annotate_line"],
+    : [["R", "reload", "reload"],
+      [paneKey || "ctrl-p", "pane", "toggle_pane"], ["a", "comment", "annotate_line"],
       ["Space", s.pane === "diff" ? "reviewed + next" : "mark reviewed", "mark_reviewed"]];
   return h_flex().h(24).flex_none().px(10).gap(11).items_center().border_t(1).border_color(t.border)
     .children(items.map(([key, label, action]) =>
@@ -301,8 +305,10 @@ export function statusBar(s, t, hooks, editing, sending) {
           .on_click((_e, cx) => hooks.onAction(action, cx)))
         .child(keycap(key))
         .child(div().text_size(11).text_color(t.muted).child(label))))
-    .child(div().flex_1())
-    .child(hint(sending ? "sending…" : `${s.order.length} files · ${s.reviewed.size} reviewed`));
+    .child(div().flex_1().min_w_0().truncate().text_right().text_size(SMALL).text_color(t.dim)
+      .child(s.annotations.size
+        ? `${s.order.length} files · ${s.reviewed.size} reviewed · close sends ${s.annotations.size}`
+        : `${s.order.length} files · ${s.reviewed.size} reviewed`));
 }
 
 // A hint line of keycap + label pairs, as the example mod draws them.
@@ -323,6 +329,18 @@ function popupBody(id) {
 }
 
 export function modal(m, s, t, actions) {
+  if (m.kind === "agents") {
+    const choices = m.choices ?? [];
+    return scrim().child(popupPanel(520)
+      .child(popupTitle("Choose the agent to review"))
+      .child(popupBody("revue-agents").children(choices.map((c, i) =>
+        row(`agent-${c.address}`, i === m.cursor)
+          .hover((el) => el.bg(t.hover))
+          .on_click((_e, cx) => actions.choose(i, cx))
+          .child(div().flex_1().truncate().child(c.label)))))
+      .child(h_flex().flex_none().justify_end().gap(8).items_center()
+        .child(hintKeys([["↑↓", "choose"], ["Enter", "review"]], t))));
+  }
   if (m.kind === "list") {
     const entries = s.annotations.list();
     return scrim().child(popupPanel(640)
@@ -364,14 +382,14 @@ export function modal(m, s, t, actions) {
   return div();
 }
 
-// A failed snapshot read: what happened, and the two ways out. The session
-// keeps the previous data, so a retry re-reads without losing annotations.
+// A failed snapshot read: what happened, and the way out. The session keeps
+// the previous data, so a retry re-reads without losing annotations. The
+// pane itself closes through Herdr, never through this panel.
 export function errorPanel(s, t, hooks) {
   return v_flex().flex_1().items_center().justify_center().gap(8).px(24)
     .child(div().font_semibold().text_color(t.foreground).child("Could not load the review"))
     .child(div().text_size(SMALL).text_color(t.muted).text_center().child(s.error ?? ""))
     .child(h_flex().gap(8).items_center()
-      .child(button("error-retry", "Retry", "solid", (_e, cx) => hooks.onRetry(cx)))
-      .child(button("error-close", "Close", "raised", (_e, cx) => hooks.onClose(cx))))
+      .child(button("error-retry", "Retry", "solid", (_e, cx) => hooks.onRetry(cx), true)))
     .child(hintKeys([["Enter", "retry"]], t));
 }

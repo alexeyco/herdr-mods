@@ -4,20 +4,15 @@
   "place": "none",
   "title": "Revue",
   "focusable": true,
-  "overlay": {
-    "kind": "window",
-    "width": 0.92,
-    "height": 0.92,
-    "frame": "none"
-  },
   "palette": [
     {
-      "title": "Revue: review changes",
-      "command": "mod.open",
+      "title": "Revue: review in a tab",
+      "command": "tab.new",
       "args": {
-        "name": "revue"
+        "mod": "revue",
+        "name": "Revue"
       },
-      "words": "review diff annotate comments"
+      "words": "review diff annotate comments tab pane"
     }
   ]
 }

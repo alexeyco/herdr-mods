@@ -61,6 +61,13 @@ function element() {
 const calls = { closed: [], notified: [], sent: [], scrolled: [], stopped: [] };
 let keyboard = false;
 let focusCalls = 0;
+// Tests set these before openedView: the copy's props, a focused() override,
+// and the shared store (the draft lives there).
+let viewProps = { overlay: "ov1" };
+let focusedImpl = null;
+let sharedStore = {};
+let keysImpl = null;
+let agentsImpl = null;
 const handles = [];
 const pendingTimers = [];
 function flushTimers() {
@@ -113,19 +120,28 @@ const sandbox = {
   VirtualListScrollHandle: { new: () => ({ scroll_to_item: (i) => calls.scrolled.push(i) }) },
   ScrollHandle: { new: () => ({ scroll_to_item: () => {}, offset: () => ({ x: 0, y: 0 }) }) },
   // herdr
-  props: () => ({ overlay: "ov1" }),
+  props: () => viewProps,
   checking: () => true,
   theme: () => new Proxy({}, { get: () => "#101014" }),
   settings: () => ({}),
-  focused: () => ({ tab: "t1", space: "s1", cwd: "/repo" }),
-  agents: () => [{ address: "a1", tab: "t1" }],
-  spaces: () => [{ id: "s1", machine: null, folder: "/repo", tabs: [] }],
-  panes: () => [],
-  exec: async (cmd, args) => {
+  focused: () => focusedImpl ? focusedImpl() : ({ tab: "t1", space: "s1", cwd: "/repo" }),
+  agents: () => agentsImpl ? agentsImpl() : [{ address: "a1", tab: "t1", space: "s1", space_name: "revue", tab_name: "1", tab_index: 1 }],
+  spaces: () => {
+    const shown = focusedImpl ? focusedImpl().space : "s1";
+    return [
+      { id: "s1", machine: null, folder: "/spacefolder", active: shown === "s1", tabs: [{ id: "t1", active: false }, { id: "tR-s1", active: true }] },
+      { id: "s9", machine: null, folder: "/spacefolder", active: shown === "s9", tabs: [{ id: "tR-s9", active: true }] },
+    ];
+  },
+  panes: () => [
+    { pane: "pA", mod: null, terminal: "term1", tab: "t1", cwd: "/repo", focused: false },
+    { pane: "pR", mod: "revue", tab: "tR-" + (focusedImpl ? focusedImpl().space : "s1"), focused: true },
+  ],
+  exec: async (cmd, args, options) => {
     if (execImpl) return execImpl(cmd, args);
     const a = args ?? [];
     if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
-    if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: (options?.cwd ?? "/repo") + "\n", stderr: "" };
     if (a.includes("ls-files")) return { code: 0, stdout: "", stderr: "" };
     return { code: 0, stdout: SAMPLE, stderr: "" };
   },
@@ -139,7 +155,9 @@ const sandbox = {
   notify: (n) => calls.notified.push(n),
   closeOverlay: (id) => calls.closed.push(id),
   run: () => {},
-  shared: () => null,
+  shared: (k) => sharedStore[k] ?? null,
+  setShared: (k, v) => { sharedStore[k] = v; },
+  keys: () => keysImpl ? keysImpl() : [],
   nextCommand: () => new Promise(() => {}),
 };
 vm.createContext(sandbox);
@@ -147,12 +165,16 @@ vm.runInContext(
   source
   + "\n;const ui = { header, body, statusBar, modal, errorPanel };"
   + "\n;globalThis.Revue = Revue;"
+  + "\n;globalThis.__paneKey = paneKey;"
   + "\n;globalThis.__git = { readFile, loadDiff, currentBranch, untrackedFiles, trackedFiles, resolveRoot };",
   sandbox,
   { filename: "revue-dispatch.js" },
 );
 
-async function openedView() {
+async function openedView({ draft = null, source = null, focus = null } = {}) {
+  sharedStore = { "revue.draft": draft, "revue.source": source };
+  focusedImpl = focus;
+  keyboard = false;
   calls.closed.length = 0;
   calls.notified.length = 0;
   calls.sent.length = 0;
@@ -166,12 +188,24 @@ async function openedView() {
   return view;
 }
 
-test("dispatch: q closes the overlay with no annotations", async () => {
+test("dispatch: closing with nothing to send ends the pass and clears the draft", async () => {
   const view = await openedView();
-  assert.equal(view.s.selected, "a.js");
-  view.key({ keystroke: "q", modifiers: {} }, cx);
-  await Promise.resolve();
-  assert.deepEqual(calls.closed, ["ov1"]);
+  view.s.reviewed.add("a.js");
+  view.syncDraft();
+  assert.ok(sharedStore["revue.draft"]);
+  await view.close();
+  assert.equal(calls.sent.length, 0);
+  assert.equal(sharedStore["revue.draft"], null, "marks end with the pass");
+});
+
+test("dispatch: closing the tab delivers the annotations", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "rename this");
+  await view.close();
+  assert.equal(calls.sent.length, 1);
+  assert.equal(calls.sent[0][0], "send");
+  assert.ok(calls.sent[0][2].includes("## a.js:2 (+)"));
+  assert.equal(sharedStore["revue.draft"], null, "delivered notes do not resurrect");
 });
 
 test("dispatch: a opens the input, Enter stores the comment on the cursor line", async () => {
@@ -203,33 +237,25 @@ test("dispatch: A opens the file-level editor at the top of the window", async (
   assert.ok(view.s.diffRows[0].file);
 });
 
-test("dispatch: q with annotations sends one message then closes", async () => {
-  const view = await openedView();
-  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "rename this");
-  view.key({ keystroke: "q", modifiers: {} }, cx);
-  await new Promise((r) => setImmediate(r));
-  assert.equal(calls.sent.length, 1);
-  assert.equal(calls.sent[0][0], "send");
-  assert.ok(calls.sent[0][2].includes("## a.js:2 (+)"));
-  assert.ok(calls.closed.includes("ov1"));
-});
-
-test("dispatch: a second q while sending does not send twice", async () => {
+test("dispatch: a failed send on close keeps the draft for the next open", async () => {
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
-  let resolveSend;
-  hcImpl = () => new Promise((r) => { resolveSend = r; });
-  view.key({ keystroke: "q", modifiers: {} }, cx);
-  assert.equal(view.sending, true);
-  view.key({ keystroke: "q", modifiers: {} }, cx);
-  view.key({ keystroke: "shift-r", modifiers: {} }, cx);
-  assert.equal(calls.sent.length, 1);
-  assert.equal(view.modal, null, "reload waits too");
-  resolveSend({ code: 0, stdout: "", stderr: "" });
-  await new Promise((r) => setImmediate(r));
-  assert.equal(view.sending, false);
-  assert.ok(calls.closed.includes("ov1"));
+  view.syncDraft();
+  hcImpl = () => ({ code: 1, stdout: "", stderr: "agent gone" });
+  await view.close();
+  assert.equal(calls.sent.length, 1, "the send was attempted");
+  assert.equal(sharedStore["revue.draft"].state.annotations[0].text, "note", "the notes survive");
   hcImpl = null;
+});
+
+test("dispatch: close keeps the draft when the agent is no longer alive", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
+  view.syncDraft();
+  view.s.source.agent = "dead-address";
+  await view.close();
+  assert.equal(calls.sent.length, 0);
+  assert.equal(sharedStore["revue.draft"].state.annotations[0].text, "note");
 });
 
 test("dispatch: every modal kind renders without a window", async () => {
@@ -313,25 +339,24 @@ test("dispatch: Esc closes the mod's popups but never the review", async () => {
   assert.deepEqual(calls.closed, [], "top-level Esc is inert");
 });
 
-test("dispatch: Esc cancels the discard confirmation, annotations survive", async () => {
+test("dispatch: Esc cancels the reload confirmation, annotations survive", async () => {
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "keep");
-  view.key({ keystroke: "shift-q", modifiers: {} }, cx);
+  view.key({ keystroke: "shift-r", modifiers: {} }, cx);
   assert.equal(view.modal?.kind, "confirm");
   view.key({ keystroke: "escape", modifiers: {} }, cx);
   assert.equal(view.modal, null);
   assert.equal(view.s.annotations.size, 1);
-  assert.deepEqual(calls.closed, []);
 });
 
-test("dispatch: Enter confirms the discard and closes", async () => {
+test("dispatch: Enter confirms the reload and keeps the annotations", async () => {
   const view = await openedView();
-  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "gone");
-  view.key({ keystroke: "shift-q", modifiers: {} }, cx);
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "kept");
+  view.key({ keystroke: "shift-r", modifiers: {} }, cx);
   view.key({ keystroke: "enter", modifiers: {} }, cx);
-  assert.equal(view.s.annotations.size, 0);
-  assert.deepEqual(calls.closed, ["ov1"]);
-  assert.equal(calls.sent.length, 0, "nothing is sent");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.s.annotations.size, 1);
+  assert.equal(view.s.error, null);
 });
 
 test("dispatch: the focus command takes the keyboard only from elsewhere", async () => {
@@ -370,7 +395,7 @@ test("dispatch: a failed snapshot shows the error panel, Enter retries", async (
   assert.equal(view.s.selected, "a.js");
 });
 
-test("dispatch: leaving the error panel with annotations asks first", async () => {
+test("dispatch: closing on the error panel still delivers the annotations", async () => {
   execImpl = (cmd, args) => {
     const a = args ?? [];
     if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
@@ -379,16 +404,9 @@ test("dispatch: leaving the error panel with annotations asks first", async () =
   };
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "worth keeping");
-  view.key({ keystroke: "q", modifiers: {} }, cx);
-  assert.equal(view.modal?.kind, "confirm", "q does not drop annotations silently");
-  assert.deepEqual(calls.closed, []);
-  view.key({ keystroke: "escape", modifiers: {} }, cx);
-  assert.equal(view.modal, null);
-  assert.equal(view.s.annotations.size, 1);
-  view.key({ keystroke: "q", modifiers: {} }, cx);
-  view.key({ keystroke: "enter", modifiers: {} }, cx);
-  assert.deepEqual(calls.closed, ["ov1"]);
-  assert.equal(view.s.annotations.size, 0);
+  await view.close();
+  assert.equal(calls.sent.length, 1, "the notes reach the agent even when the snapshot is broken");
+  assert.equal(sharedStore["revue.draft"], null);
   execImpl = null;
 });
 
@@ -461,13 +479,6 @@ test("dispatch: the error panel owns the keyboard and answers the mode keys", as
   assert.equal(view.s.error, null);
 });
 
-test("dispatch: Q with no annotations closes without a confirmation", async () => {
-  const view = await openedView();
-  view.key({ keystroke: "shift-q", modifiers: {} }, cx);
-  assert.equal(view.modal, null, "nothing to discard: no ritual");
-  assert.deepEqual(calls.closed, ["ov1"]);
-});
-
 test("dispatch: page movement sizes by the measured panel", async () => {
   const view = await openedView();
   assert.equal(view.pageRows(), 20, "before the first measurement: twenty rows stand in");
@@ -495,4 +506,166 @@ test("dispatch: the left arrow answers the diff too", async () => {
   view.s.pane = "tree";
   view.key({ keystroke: "left", modifiers: {} }, cx);
   assert.equal(view.s.pane, "diff");
+});
+
+// ----- the pane surface: nothing closes, the draft persists -----
+
+const DRAFT_SOURCE = { tab: "t1", space: "s1", agent: "a1", machine: null, root: "/repo" };
+
+test("dispatch: the pane command from keys.json flips tree and diff", async () => {
+  const view = await openedView();
+  assert.equal(view.s.pane, "tree");
+  view.command("pane");
+  assert.equal(view.s.pane, "diff");
+  assert.ok(calls.scrolled.length > 0, "the cursor of the new pane is revealed");
+  view.command("revue.pane");
+  assert.equal(view.s.pane, "tree", "the whole action string is answered too");
+});
+
+test("dispatch: the footer pane key follows the live keymap", async () => {
+  keysImpl = () => [{ section: "mod:revue", keys: "tab", action: "revue.pane" }];
+  assert.equal(sandbox.__paneKey(), "Tab");
+  keysImpl = null;
+  assert.equal(sandbox.__paneKey(), "ctrl-p");
+});
+
+test("dispatch: a multi-agent space prefers the remembered tab", async () => {
+  agentsImpl = () => [
+    { address: "a1", tab: "t1", space: "s1", space_name: "revue", tab_name: "1", tab_index: 1 },
+    { address: "a2", tab: "t2", space: "s1", space_name: "revue", tab_name: "2", tab_index: 2 },
+  ];
+  const view = await openedView({ source: { tab: "t2", space: "s1", agent: "a2", machine: null, root: "/repo" } });
+  assert.equal(view.s.source.tab, "t2");
+  agentsImpl = null;
+});
+
+test("dispatch: a multi-agent space with nothing remembered offers the picker", async () => {
+  agentsImpl = () => [
+    { address: "a1", tab: "t1", space: "s1", space_name: "revue", tab_name: "1", tab_index: 1 },
+    { address: "a2", tab: "t2", space: "s1", space_name: "revue", tab_name: "2", tab_index: 2 },
+  ];
+  const view = await openedView();
+  assert.equal(view.modal?.kind, "agents");
+  agentsImpl = null;
+});
+
+test("pane: the editor's submit mirrors the note into the shared draft", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  view.editState.set_value("keep me");
+  view.editState.handlers.submit({}, cx);
+  const draft = sharedStore["revue.draft"];
+  assert.equal(draft.source.tab, "t1");
+  assert.deepEqual(draft.state.annotations.map((a) => a.text), ["keep me"]);
+});
+
+test("pane: with no agent in sight the draft answers with its source and notes", async () => {
+  const view = await openedView({
+    focus: () => ({ tab: "t9", space: "s9", cwd: "/repo" }),
+    draft: {
+      source: DRAFT_SOURCE,
+      state: { annotations: [{ file: "a.js", line: 2, endLine: null, type: "+", text: "kept" }], reviewed: ["b.js"] },
+    },
+  });
+  assert.equal(view.s.error, null, "a live draft is not an error");
+  assert.equal(view.s.source.tab, "t1");
+  assert.equal(view.s.annotations.size, 1);
+  assert.ok(view.s.reviewed.has("b.js"));
+  assert.ok(view.s.diffRows.some((r) => r.kind === "comment" && r.text === "kept"), "the note reads inline on its file at once");
+});
+
+test("pane: no source offers the agent picker, Esc falls back to the error panel", async () => {
+  const view = await openedView({
+    focus: () => ({ tab: "t9", space: "s9", cwd: "/repo" }),
+  });
+  assert.equal(view.modal?.kind, "agents");
+  assert.ok(view.modal.choices.length >= 1);
+  assert.equal(view.s.loading, false);
+  view.render(cx);
+  view.key({ keystroke: "escape", modifiers: {} }, cx);
+  assert.match(view.s.error, /No agent/);
+  assert.deepEqual(calls.closed, [], "the pane stays; the host closes it");
+});
+
+test("dispatch: the picker's Enter binds the chosen agent and opens it", async () => {
+  const view = await openedView({ focus: () => ({ tab: "t9", space: "s9", cwd: "/repo" }) });
+  assert.equal(view.modal?.kind, "agents");
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.modal, null);
+  assert.equal(view.s.source.tab, "t1");
+  assert.equal(view.s.selected, "a.js");
+  assert.equal(sharedStore["revue.source"].tab, "t1", "the binding is remembered");
+  assert.equal(view.s.source.root, "/repo", "the picker binds the agent's cwd, not the space folder");
+});
+
+test("dispatch: a tab-born copy binds its own space's agent, not a remembered other", async () => {
+  const view = await openedView({
+    source: { tab: "other", space: "sX", agent: "aX", machine: null, root: "/other" },
+    focus: () => ({ tab: "t9", space: "s1", cwd: null }),
+  });
+  assert.equal(view.modal, null, "the caller space has an agent: no picker, no stale binding");
+  assert.equal(view.s.source.tab, "t1");
+  assert.equal(view.s.source.space, "s1");
+  assert.equal(view.s.selected, "a.js");
+});
+
+test("dispatch: reopen binds from the remembered source after the draft is cleared", async () => {
+  await openedView();
+  const remembered = sharedStore["revue.source"];
+  assert.equal(remembered.tab, "t1");
+  const second = await openedView({ source: remembered, focus: () => ({ tab: "t9", space: "s9", cwd: "/repo" }) });
+  assert.equal(second.s.error, null);
+  assert.equal(second.modal, null, "no picker needed: the source is remembered");
+  assert.equal(second.s.source.tab, "t1");
+});
+
+test("dispatch: close clears the draft but keeps the remembered source", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
+  await view.close();
+  assert.equal(sharedStore["revue.draft"], null);
+  assert.equal(sharedStore["revue.source"].tab, "t1");
+});
+
+test("dispatch: reopening on the same tab restores the draft", async () => {
+  const view = await openedView({
+    draft: { source: DRAFT_SOURCE, state: { annotations: [{ file: "a.js", line: 2, endLine: null, type: "+", text: "survived" }], reviewed: [] } },
+  });
+  assert.equal(view.s.annotations.size, 1);
+  assert.ok(view.s.diffRows.some((r) => r.text === "survived"));
+});
+
+test("dispatch: deleting the last note empties the draft, not a ghost", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "only");
+  view.syncDraft();
+  assert.equal(sharedStore["revue.draft"].state.annotations.length, 1);
+  view.key({ keystroke: "d", modifiers: {} }, cx);
+  assert.equal(view.s.annotations.size, 0);
+  assert.deepEqual(sharedStore["revue.draft"].state.annotations, []);
+});
+
+test("dispatch: an open records the source, so a first pane copy can bind", async () => {
+  await openedView();
+  const draft = sharedStore["revue.draft"];
+  assert.equal(draft.source.tab, "t1");
+  assert.deepEqual(draft.state.annotations, [], "the binding is stored even before any note");
+});
+
+test("dispatch: retry without a source re-runs the whole open", async () => {
+  const view = await openedView({ focus: () => ({ tab: "t9", space: "s9", cwd: "/repo" }) });
+  assert.equal(view.modal?.kind, "agents", "nothing remembered: the picker offers a source");
+  view.key({ keystroke: "escape", modifiers: {} }, cx);
+  assert.match(view.s.error, /No agent/);
+  focusedImpl = null; // the agent tab is in sight again
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.s.error, null, "Retry resolves the source, not just the snapshot");
+  assert.equal(view.s.source.tab, "t1");
+  assert.equal(view.s.selected, "a.js");
 });

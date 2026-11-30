@@ -31,8 +31,6 @@ export const BINDINGS = [
   { keys: ["u"], action: "toggle_untracked" },
   { keys: ["i"], action: "info" },
   { keys: ["shift-r"], action: "reload" },
-  { keys: ["q"], action: "quit" },
-  { keys: ["shift-q"], action: "discard_quit" },
   // Mode keys and the unreviewed filter.
   { keys: ["1"], action: "filter_unstaged" },
   { keys: ["2"], action: "filter_staged" },

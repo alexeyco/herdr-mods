@@ -2,7 +2,7 @@
 // gateway the core session expects, plus the launch-time reads (source tab,
 // agent, settings) and the delivery/close side effects.
 import {
-  readTextFile, appHome, exec, hc, notify, closeOverlay, focused, agents, spaces,
+  readTextFile, appHome, exec, hc, notify, focused, agents, spaces, panes, shared, setShared, keys,
 } from "herdr";
 import { mergeSettings } from "../core/settings.js";
 import { resolveRoot, currentBranch, loadDiff, untrackedFiles, trackedFiles, readFile } from "./git.js";
@@ -20,16 +20,93 @@ export async function loadSettings(name, defaults) {
   return { settings: mergeSettings(defaults, given, problems), problems };
 }
 
-// The tab the review binds to: its first agent and its repository, or an
-// error message the view shows as a toast.
-export async function resolveSource() {
+// The unsent review lives in one shared key so any copy can hand it on.
+// A draft is {source, state}; an agent that died since is caught by
+// agentAlive before the draft is ever used.
+const DRAFT_KEY = "revue.draft";
+
+export function loadDraft() {
+  return shared(DRAFT_KEY) ?? null;
+}
+
+export function saveDraft(draft) {
+  setShared(DRAFT_KEY, draft);
+}
+
+export function clearDraft() {
+  setShared(DRAFT_KEY, null);
+}
+
+// The last bound source, kept apart from the draft: closing a pass clears
+// the notes but must not forget which tab the review belongs to, or the
+// next open (born in its own tab, with no agent in focus) would strand.
+const SOURCE_KEY = "revue.source";
+
+export function loadSource() {
+  return shared(SOURCE_KEY) ?? null;
+}
+
+export function saveSource(source) {
+  setShared(SOURCE_KEY, source);
+}
+
+// Agents offered when no source can be resolved: the focused space's first,
+// then the rest, each named by space and tab so the choice is legible.
+export function agentChoices() {
   const f = focused();
-  const space = spaces().find((s) => s.id === f?.space);
-  const agent = agents().find((a) => a.tab === f?.tab);
-  if (!agent) return { error: "No agent in this tab — review comments would have nowhere to go." };
-  const root = await resolveRoot(f?.cwd || space?.folder, space?.machine);
+  const all = agents();
+  const here = all.filter((a) => a.space === f?.space);
+  const rest = all.filter((a) => a.space !== f?.space);
+  return [...here, ...rest].map((a) => ({
+    address: a.address, tab: a.tab, space: a.space,
+    label: `${a.space_name} · ${a.tab_name || a.tab_index}`,
+  }));
+}
+
+// Build a source from a picked agent: the repository is the agent pane's
+// live cwd (the space folder is only a fallback), same rule as resolveSource.
+export async function sourceForChoice(choice) {
+  const space = spaces().find((s) => s.id === choice.space);
+  const agentCwd = panes().find((p) => p.tab === choice.tab && p.terminal)?.cwd;
+  const root = await resolveRoot(agentCwd || space?.folder, space?.machine);
   if (!root) return { error: "Not a git repository" };
-  return { source: { tab: f.tab, space: space?.id ?? null, agent: agent.address, machine: space?.machine ?? null, root } };
+  return { source: { tab: choice.tab, space: choice.space, agent: choice.address, machine: space?.machine ?? null, root } };
+}
+
+// The key that flips the review's panes: Tab when the person installed the
+// keys.json `mod:revue` section (delivered to nextCommand as the pane
+// command), else the built-in ctrl-p. Read from the live keymap so the
+// footer never teaches a key that isn't bound.
+export function paneKey() {
+  try {
+    const bound = (keys() ?? []).some((k) => k.section === "mod:revue" && k.keys === "tab");
+    return bound ? "Tab" : "ctrl-p";
+  } catch {
+    return "ctrl-p";
+  }
+}
+
+// The tab the review binds to: its first agent and its repository, or an
+// error message the view shows as a toast. focused() at init is the last
+// focused TERMINAL, not the review, so the caller is read from the shown
+// space (tab.new creates the copy in the selected space) and its active tab
+// (the copy's own): deterministic, not a focus guess.
+export async function resolveSource() {
+  const space = spaces().find((s) => s.active) ?? spaces().find((s) => s.id === focused()?.space);
+  const ownTab = (space?.tabs ?? []).find((t) => t.active)?.id;
+  const inSpace = agents().filter((a) => a.space === space?.id && a.tab !== ownTab);
+  // One agent: unambiguous. Several: prefer the tab this review last bound
+  // in this space; otherwise leave it to the picker rather than guess.
+  const agent = inSpace.length === 1
+    ? inSpace[0]
+    : inSpace.find((a) => a.tab === loadSource()?.tab) ?? null;
+  if (!agent) return { error: "No agent in this tab — review comments would have nowhere to go." };
+  // The space's folder is where it was created, not where the agent works:
+  // the repository is the agent pane's live cwd.
+  const agentCwd = panes().find((p) => p.tab === agent.tab && p.terminal)?.cwd;
+  const root = await resolveRoot(agentCwd || space?.folder, space?.machine);
+  if (!root) return { error: "Not a git repository" };
+  return { source: { tab: agent.tab, space: space.id, agent: agent.address, machine: space?.machine ?? null, root } };
 }
 
 export function createGateway() {
@@ -80,10 +157,6 @@ export function createGateway() {
     // warnings are different things, and a wrong title misfiles the report.
     warn(body, title = "Revue") {
       notify({ title, body });
-    },
-
-    close(overlay) {
-      closeOverlay(overlay);
     },
   };
 }

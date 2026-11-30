@@ -1,30 +1,29 @@
 // main.js: the View — glue only. It owns focus, scrolls, modal input states
-// and the overlay lifecycle; the core session owns state and operations, the
+// and the pane lifecycle; the core session owns state and operations, the
 // adapter owns Herdr, ui/render owns elements.
 import { View, div } from "gpui-kit";
 import { v_flex, InputState, Input, VirtualListScrollHandle, ScrollHandle } from "gpui-base";
-import { props, theme, checking, nextCommand } from "herdr";
+import { theme, checking, nextCommand } from "herdr";
 import { ReviewSession } from "./core/session.js";
 import { DEFAULT_SETTINGS } from "./core/settings.js";
 import { resolveBinding } from "./core/keys.js";
 import { wrappedLines } from "./core/diff.js";
-import { createGateway, loadSettings, resolveSource } from "./adapters/herdr.js";
+import { createGateway, loadSettings, resolveSource, loadDraft, saveDraft, clearDraft, paneKey, loadSource, saveSource, agentChoices, sourceForChoice } from "./adapters/herdr.js";
 import { followFileIcons } from "./adapters/file-icons.js";
 import * as ui from "./ui/render.js";
 import { RADIUS, codeSize, rowHeight } from "./ui/kit.js";
 
 export default class Revue extends View {
   init(given, cx) {
-    this.p = props() ?? given ?? {};
     this.g = createGateway();
     this.s = new ReviewSession(this.g);
     this.modal = null;
     this.editing = null;
-    this.sending = false;
     this.editState = InputState.new({ placeholder: "Comment…" });
     this.editState.on("submit", (_e, cx) => {
       if (this.editing) this.s.annotate(this.editing.target, this.editState.value().trim());
       this.cancelEdit();
+      this.syncDraft();
       cx.notify();
     });
     this.size = null;
@@ -44,6 +43,8 @@ export default class Revue extends View {
     });
     // "focus" arrives when pane.go moves onto this copy (focusable: true),
     // and again when a popup over it closes: take the keyboard back.
+    // "pane" arrives from the keys.json `mod:revue` section: Tab flips
+    // tree and diff there, because the window's own traversal eats the key.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -55,30 +56,69 @@ export default class Revue extends View {
   }
 
   command(command) {
-    if (command === "focus" && !this.handle.is_focused()) {
+    if (command === "focus") {
       // Only take the keyboard when it is elsewhere: focusing an already
       // focused handle could feed Herdr another "focus" and spin the loop.
-      this.handle.focus();
+      if (!this.handle.is_focused()) this.handle.focus();
+    } else if (command === "pane" || command === "revue.pane") {
+      // The keys.json `mod:revue` section delivers the bare command or the
+      // whole action string; both flip panes.
+      this.s.togglePane();
+      this.revealPane();
     }
   }
 
   async start(cx) {
     const { settings, problems } = await loadSettings("revue", DEFAULT_SETTINGS);
     if (problems.length) this.g.warn(problems.join("; "), "Revue settings");
+    this.initialFilter = settings.filter;
+    const draft = loadDraft();
+    const remembered = loadSource();
     const { source, error } = await resolveSource();
-    if (error) {
-      this.g.error(error);
-      this.g.close(this.p.overlay);
-      return;
+    // A tab-born copy sees its own tab in focus, which has no agent: fall
+    // back to the draft's source, then to the last bound source (kept apart
+    // from the draft so closing a pass never forgets the tab).
+    let chosen = null;
+    if (!error) chosen = source;
+    else if (draft?.source && this.g.agentAlive(draft.source)) chosen = draft.source;
+    else if (remembered && this.g.agentAlive(remembered)) chosen = remembered;
+    if (chosen) {
+      if (draft?.source?.tab === chosen.tab) this.s.restore(draft.state);
+      await this.s.open(chosen, settings.filter);
+      this.warnSnapshot();
+      saveSource(chosen);
+      this.syncDraft();
+    } else {
+      // Nothing to bind: offer the agents rather than a Retry that cannot
+      // resolve a source from inside the review's own tab.
+      this.s.loading = false;
+      this.modal = { kind: "agents", cursor: 0, choices: agentChoices() };
     }
-    await this.s.open(source, settings.filter);
-    this.warnSnapshot();
     // Focus after the first layout: a handle no element tracks yet ignores
     // focus(), and the review would never hear a key (q, Tab, all of them).
     cx.timer.after(0, (cx) => {
       this.handle.focus();
       cx.notify();
     });
+  }
+
+  // Bind a picked agent and open its repository; remember the binding so
+  // the next open resolves without focus on the calling tab.
+  async bindSource(choice, cx) {
+    const { source, error } = await sourceForChoice(choice);
+    if (error) {
+      this.g.error(error);
+      return;
+    }
+    this.modal = null;
+    saveSource(source);
+    const draft = loadDraft();
+    if (draft?.source?.tab === source.tab) this.s.restore(draft.state);
+    await this.s.open(source, this.initialFilter ?? DEFAULT_SETTINGS.filter);
+    this.warnSnapshot();
+    this.syncDraft();
+    this.handle.focus();
+    cx.notify();
   }
 
   // A snapshot read can fail (git missing, a remote machine unreachable) or
@@ -104,8 +144,7 @@ export default class Revue extends View {
       // narrowed by switching, not only by closing.
       cx.stop_propagation();
       const action = resolveBinding(e);
-      if (e.keystroke === "enter") this.reload(cx);
-      else if (action === "quit") this.closeOrConfirm(cx);
+      if (e.keystroke === "enter") this.retry(cx);
       else if (["filter_unstaged", "filter_staged", "filter_all", "toggle_untracked"].includes(action)) this.act(action, cx);
       cx.notify();
       return;
@@ -121,8 +160,9 @@ export default class Revue extends View {
       return;
     }
     if (e.keystroke === "escape") {
-      // Top-level Esc stays inert: Herdr would close the overlay natively
-      // and drop the annotations; leaving is q or Q only.
+      // Top-level Esc stays inert: it belongs to Herdr, and a stray press
+      // must never cost the review its surface. Leaving is not a key's job
+      // at all — the tab closes through the host.
       // The mod's own popups do close with Esc (modalKey), safely stopped.
       cx.stop_propagation();
       return;
@@ -153,7 +193,22 @@ export default class Revue extends View {
     // drop the annotations. Esc closes the popup; Enter commits or closes.
     cx.stop_propagation();
     if (e.keystroke === "escape") {
-      this.closeModal();
+      if (m.kind === "agents") {
+        // Dismissing the choice leaves no source: fall back to the error
+        // panel, whose Retry re-resolves once an agent tab is in sight.
+        this.modal = null;
+        this.s.fail("No agent in this tab — review comments would have nowhere to go.");
+      } else {
+        this.closeModal();
+      }
+    } else if (m.kind === "agents") {
+      const choices = m.choices ?? [];
+      if (e.keystroke === "down") m.cursor = Math.min(choices.length - 1, m.cursor + 1);
+      else if (e.keystroke === "up") m.cursor = Math.max(0, m.cursor - 1);
+      else if (e.keystroke === "enter" && choices[m.cursor]) {
+        const choice = choices[m.cursor];
+        cx.spawn(async (cx) => { await this.bindSource(choice, cx); });
+      }
     } else if (m.kind === "list") {
       const entries = this.s.annotations.list();
       if (e.keystroke === "down") m.cursor = Math.min(entries.length - 1, m.cursor + 1);
@@ -180,31 +235,16 @@ export default class Revue extends View {
 
   // Leaving with annotations always asks first — including from the error
   // panel, where a retry failed but the comments are still worth keeping.
-  closeOrConfirm(cx) {
-    if (this.s.annotations.size) {
-      this.modal = { kind: "confirm", text: `Discard ${this.s.annotations.size} comment(s)?`, action: "discard" };
-      cx.notify();
-    } else {
-      this.g.close(this.p.overlay);
-    }
-  }
-
   confirmYes(cx) {
     const m = this.modal;
     this.modal = null;
     if (m.action === "reload") this.reload(cx);
-    else {
-      this.s.discardAnnotations();
-      this.g.close(this.p.overlay);
-    }
     cx.notify();
   }
 
   // ----- actions -----
 
   act(action, cx) {
-    // One delivery at a time: q, Q and R wait until the send settles.
-    if (this.sending && (action === "quit" || action === "discard_quit" || action === "reload")) return;
     const s = this.s;
     const async = (fn) => cx.spawn(async (cx) => { await fn(); cx.notify(); });
     switch (action) {
@@ -232,7 +272,10 @@ export default class Revue extends View {
         break;
       case "next_annotation": async(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(1) })); break;
       case "prev_annotation": async(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(-1) })); break;
-      case "delete_annotation": s.deleteAtCursor(); break;
+      case "delete_annotation":
+        s.deleteAtCursor();
+        this.syncDraft();
+        break;
       case "toggle_collapsed": s.toggleView("collapsed"); break;
       case "toggle_compact": s.toggleView("compact"); break;
       case "toggle_wrap": s.toggleView("wrap"); break;
@@ -241,6 +284,7 @@ export default class Revue extends View {
       case "toggle_hunk": s.toggleView("hunk"); break;
       case "mark_reviewed":
         s.markReviewed();
+        this.syncDraft();
         // In the diff, Space means "reviewed, next": advance when there is
         // one, and bring the new file's top row on screen.
         if (s.pane === "diff") async(async () => this.reveal(await s.stepFile(1)));
@@ -259,13 +303,22 @@ export default class Revue extends View {
         if (s.annotations.size) this.modal = { kind: "confirm", text: `Reload the diff? ${s.annotations.size} comment(s) will be kept.`, action: "reload" };
         else this.reload(cx);
         break;
-      case "quit": async(() => this.quit(cx)); break;
-      case "discard_quit":
-        // Nothing to discard: no confirmation ritual, just close.
-        if (!s.annotations.size) { this.g.close(this.p.overlay); break; }
-        this.modal = { kind: "confirm", text: `Discard ${s.annotations.size} comment(s)?`, action: "discard" };
-        break;
     }
+  }
+
+  // ----- draft -----
+
+  // Mirror the unsent review into Herdr's shared store so any copy restores
+  // it later, and a pane copy born away from its source can bind to the tab
+  // remembered there. An empty review keeps the source alone: deleting the
+  // last note must not leave a ghost to resurrect.
+  syncDraft() {
+    if (!this.s.source) return;
+    const draft = { source: this.s.source, state: this.s.serialize() };
+    // setShared re-renders every mod: write only when the picture changed.
+    const cur = loadDraft();
+    if (cur && JSON.stringify(cur) === JSON.stringify(draft)) return;
+    saveDraft(draft);
   }
 
   // Bring the position a session operation returned on screen: a highlight
@@ -289,6 +342,14 @@ export default class Revue extends View {
     else this.diffScroll.scroll_to_item(this.s.diffCursor, "center");
   }
 
+  // Retry: re-read the snapshot when a source is bound; before that the
+  // whole open runs again — a pane copy born away from its source may find
+  // the draft or the agent tab by now.
+  retry(cx) {
+    if (this.s.source) this.reload(cx);
+    else cx.spawn(async (cx) => { await this.start(cx); cx.notify(); });
+  }
+
   reload(cx) {
     cx.spawn(async (cx) => {
       await this.s.reload();
@@ -297,26 +358,24 @@ export default class Revue extends View {
     });
   }
 
-  async quit(cx) {
-    if (this.sending) return;
+  // Closing the tab ends the pass: deliver what is unsent, then let the
+  // draft go. The host gives close() a short deadline in which a newly
+  // started exec can finish; a send that misses it — or a dead agent —
+  // leaves the draft intact, so the next open restores the notes and the
+  // next close retries. A pass with nothing to send simply clears.
+  async close() {
     const s = this.s;
+    if (!s.source) return;
     if (!s.annotations.size) {
-      this.g.close(this.p.overlay);
+      clearDraft();
       return;
     }
-    if (!this.g.agentAlive(s.source)) {
-      this.g.error("The agent is no longer available — comments were not sent.");
-      return;
-    }
-    this.sending = true;
-    cx.notify();
+    if (!this.g.agentAlive(s.source)) return; // the draft keeps the notes for the next open
     try {
       await this.g.send(s.source, s.message());
-      this.g.close(this.p.overlay);
-    } catch (e) {
-      this.g.error(`Could not send comments: ${e.message}`);
-    } finally {
-      this.sending = false;
+      clearDraft();
+    } catch {
+      // keep the draft: the notes survive for the next open
     }
   }
 
@@ -385,8 +444,7 @@ export default class Revue extends View {
         this.diffW = size.width;
         cx.notify();
       },
-      onClose: (cx) => this.closeOrConfirm(cx),
-      onRetry: (cx) => this.reload(cx),
+      onRetry: (cx) => this.retry(cx),
       onFilter: (value, cx) => {
         if (this.editing) this.cancelEdit();
         this.handle.focus();
@@ -434,17 +492,14 @@ export default class Revue extends View {
   render(cx) {
     const t = theme();
     const s = this.s;
-    // A window-kind overlay: Esc belongs to the mod, never to Herdr's native
-    // dismissal. We draw our own panel (frame: none) and stop every press so
-    // the window is never dragged by accident.
+    // The review is a pane: it fills the surface, Herdr draws the chrome.
+    // Every press is stopped so a stray drag never rearranges the layout
+    // under the cursor mid-click.
     const root = v_flex()
       .id("revue-root")
       .relative()
       .size_full()
       .bg(t.surface)
-      .rounded(10)
-      .border(1)
-      .border_color(t.border)
       .overflow_hidden()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .text_color(t.foreground)
@@ -471,7 +526,7 @@ export default class Revue extends View {
     return root
       .child(ui.header(s, t))
       .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.buildEditEl(), this.diffW, this.editScroll))
-      .child(ui.statusBar(s, t, hooks, this.editing, this.sending))
+      .child(ui.statusBar(s, t, hooks, this.editing, paneKey()))
       .when(m, (el) => el.child(ui.modal(m, s, t, {
         yes: (cx) => this.confirmYes(cx),
         no: (cx) => {
@@ -488,6 +543,11 @@ export default class Revue extends View {
             this.handle.focus();
             cx.notify();
           });
+        },
+        choose: (i, cx) => {
+          const c = this.modal?.choices?.[i];
+          if (!c) return;
+          cx.spawn(async (cx) => { await this.bindSource(c, cx); });
         },
       })));
   }
