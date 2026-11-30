@@ -1,0 +1,469 @@
+// revue.test.cjs: glues the mod's pure-logic files into one scope (imports
+// stripped, Herdr stubbed) and tests them with node --test. A new pure file
+// goes in FILES, in import order; top-level names must stay unique.
+const { test } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const MOD = path.join(__dirname, "..", "mods", "revue");
+const FILES = ["core/settings.js", "core/diff.js", "core/tree.js", "core/annotations.js", "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js"];
+
+const source = FILES.map((f) =>
+  fs.readFileSync(path.join(MOD, f), "utf8")
+    .replace(/^import .*$/gm, "")
+    .replace(/^export /gm, ""),
+).join("\n");
+
+const sandbox = {
+  console,
+  readTextFile: async () => null,
+  appHome: () => "/tmp/herdr-app",
+};
+vm.createContext(sandbox);
+// const/class declarations stay in the script's lexical scope; hand the
+// names the tests use to the sandbox explicitly.
+const NAMES = [
+  "DEFAULT_SETTINGS", "ENUMS", "mergeSettings",
+  "parseNameStatus", "parseDiff", "fileAsAdded", "hunkRange",
+  "buildTree", "flattenTree",
+  "Annotations", "languageFor", "formatAnnotations",
+  "BINDINGS", "resolveBinding",
+  "ReviewSession",
+  "fileIcon", "isLight",
+  "tokenizeLine", "languageOf",
+  "wrappedLines",
+];
+vm.runInContext(source + `\n;Object.assign(globalThis, { ${NAMES.join(", ")} });`, sandbox, { filename: "revue-glue.js" });
+const {
+  DEFAULT_SETTINGS, ENUMS, mergeSettings,
+  parseDiff, parseNameStatus, fileAsAdded, hunkRange,
+  buildTree, flattenTree,
+  Annotations, formatAnnotations, languageFor,
+  BINDINGS, resolveBinding,
+  ReviewSession,
+  fileIcon, isLight,
+  tokenizeLine, languageOf,
+  wrappedLines,
+} = sandbox;
+
+const SAMPLE = [
+  "diff --git a/src/app.js b/src/app.js",
+  "index 1111111..2222222 100644",
+  "--- a/src/app.js",
+  "+++ b/src/app.js",
+  "@@ -1,3 +1,4 @@",
+  " const a = 1;",
+  "-const b = 2;",
+  "+const b = 3;",
+  "+const c = 4;",
+  " const d = 5;",
+  "",
+].join("\n");
+
+test("parseDiff: lines, numbers and rebuilt contents", () => {
+  const [file] = parseDiff(SAMPLE);
+  assert.equal(file.path, "src/app.js");
+  assert.equal(file.hunks.length, 1);
+  const lines = file.hunks[0].lines;
+  assert.deepEqual(lines.map((l) => l.type), [" ", "-", "+", "+", " "]);
+  assert.deepEqual(lines.map((l) => l.oldLine), [1, 2, null, null, 3]);
+  assert.deepEqual(lines.map((l) => l.newLine), [1, null, 2, 3, 4]);
+  assert.deepEqual(file.newContent, ["const a = 1;", "const b = 3;", "const c = 4;", "const d = 5;"]);
+  assert.deepEqual(file.oldContent, ["const a = 1;", "const b = 2;", "const d = 5;"]);
+});
+
+test("parseDiff: several files and empty input", () => {
+  const two = SAMPLE + SAMPLE.replaceAll("src/app.js", "lib/other.go");
+  assert.deepEqual(parseDiff(two).map((f) => f.path), ["src/app.js", "lib/other.go"]);
+  assert.deepEqual(parseDiff(""), []);
+});
+
+test("parseNameStatus: plain and rename pairs", () => {
+  const raw = "M\0a.js\0A\0b.js\0R100\0old.js\0new.js\0D\0gone.js\0";
+  const marks = parseNameStatus(raw);
+  assert.equal(marks.get("a.js"), "M");
+  assert.equal(marks.get("b.js"), "A");
+  assert.equal(marks.get("new.js"), "R");
+  assert.equal(marks.get("old.js"), undefined);
+  assert.equal(marks.get("gone.js"), "D");
+});
+
+test("fileAsAdded: whole file as one added hunk", () => {
+  const file = fileAsAdded("new.txt", "one\ntwo\n");
+  assert.equal(file.hunks.length, 1);
+  assert.equal(file.hunks[0].header, "@@ -0,0 +1,2 @@");
+  assert.deepEqual(file.newContent, ["one", "two"]);
+  assert.deepEqual(file.oldContent, []);
+  assert.deepEqual(fileAsAdded("empty.txt", "").hunks, []);
+});
+
+test("hunkRange: the hunk containing a line", () => {
+  const [file] = parseDiff(SAMPLE);
+  assert.deepEqual(hunkRange(file, 2), [1, 4]);
+  assert.equal(hunkRange(file, 99), null);
+});
+
+test("tree: hierarchy, dirs first, collapse", () => {
+  const tree = buildTree(["src/app.js", "src/lib/x.js", "README.md", "src/a.js"]);
+  const rows = flattenTree(tree, new Set());
+  assert.deepEqual(rows.map((r) => r.node.path), ["src", "src/lib", "src/lib/x.js", "src/a.js", "src/app.js", "README.md"]);
+  assert.deepEqual(rows.map((r) => r.depth), [0, 1, 2, 1, 1, 0]);
+  const folded = flattenTree(tree, new Set(["src/lib"]));
+  assert.deepEqual(folded.map((r) => r.node.path), ["src", "src/lib", "src/a.js", "src/app.js", "README.md"]);
+});
+
+test("annotations: replace on the same line, delete, order", () => {
+  const a = new Annotations();
+  a.set({ file: "b.js", line: 5, endLine: null, type: "+", text: "first" });
+  a.set({ file: "b.js", line: 5, endLine: null, type: "+", text: "second" });
+  assert.equal(a.size, 1);
+  assert.equal(a.get("b.js", 5, "+").text, "second");
+  a.set({ file: "a.js", line: 0, endLine: null, type: "file", text: "whole file" });
+  a.set({ file: "a.js", line: 2, endLine: null, type: " ", text: "context note" });
+  assert.deepEqual(a.list().map((x) => [x.file, x.line]), [["a.js", 0], ["a.js", 2], ["b.js", 5]]);
+  assert.equal(a.countFor("a.js"), 2);
+  assert.ok(a.delete("b.js", 5, "+"));
+  assert.equal(a.size, 2);
+});
+
+test("formatAnnotations: revdiff headers, fenced context, ordering", () => {
+  const a = new Annotations();
+  a.set({ file: "src/app.js", line: 2, endLine: null, type: "+", text: "Rename this" });
+  const contents = new Map([["src/app.js", {
+    newContent: ["const a = 1;", "const b = 3;", "const c = 4;", "const d = 5;"],
+    oldContent: ["const a = 1;", "const b = 2;", "const d = 5;"],
+  }]]);
+  const expected = [
+    "## src/app.js:2 (+)",
+    "```js",
+    "const b = 3;",
+    "```",
+    "Rename this",
+  ].join("\n");
+  assert.equal(formatAnnotations(a, contents, 3), expected);
+});
+
+test("formatAnnotations: exact lines, deleted side, file-level, unknown extension", () => {
+  const content = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`);
+  const a = new Annotations();
+  a.set({ file: "big.py", line: 10, endLine: null, type: " ", text: "why?" });
+  a.set({ file: "big.py", line: 2, endLine: null, type: "-", text: "gone" });
+  a.set({ file: "data.xyz", line: 1, endLine: null, type: "+", text: "unknown ext" });
+  a.set({ file: "README.md", line: 0, endLine: null, type: "file", text: "file note" });
+  const contents = new Map([
+    ["big.py", { newContent: content, oldContent: content }],
+    ["data.xyz", { newContent: ["only line"], oldContent: [] }],
+    ["README.md", { newContent: [], oldContent: [] }],
+  ]);
+  const out = formatAnnotations(a, contents, 3);
+  assert.ok(out.includes("```py\nline 10\n```"), "exactly the commented line");
+  assert.ok(out.includes("## big.py:2 (-)\n```py\nline 2\n```"), "deleted side, exactly one line");
+  assert.ok(out.includes("```\nonly line\n```"));
+  assert.ok(out.includes("## README.md (file-level)\nfile note"));
+  assert.ok(!out.includes("## README.md (file-level)\n```"));
+  assert.ok(out.indexOf("## big.py") < out.indexOf("## data.xyz"));
+  assert.ok(out.indexOf("## big.py:2") < out.indexOf("## big.py:10"));
+});
+
+test("formatAnnotations: hunk range header and body header protection", () => {
+  const a = new Annotations();
+  a.set({ file: "a.js", line: 3, endLine: 8, type: "+", text: "fix this hunk\n## not a header" });
+  const contents = new Map([["a.js", { newContent: Array.from({ length: 12 }, (_, i) => `l${i + 1}`), oldContent: [] }]]);
+  const out = formatAnnotations(a, contents, 3);
+  assert.ok(out.startsWith("## a.js:3-8 (+)\n```js\n"));
+  assert.ok(out.includes("\n ## not a header"));
+});
+
+test("languageFor: known extensions and special names", () => {
+  assert.equal(languageFor("src/app.js"), "js");
+  assert.equal(languageFor("x/y.PY"), "py");
+  assert.equal(languageFor("Dockerfile"), "dockerfile");
+  assert.equal(languageFor("data.xyz"), "");
+  assert.equal(languageFor("LICENSE"), "");
+});
+
+test("settings: defaults, enums, unknown keys", () => {
+  assert.deepEqual(mergeSettings(DEFAULT_SETTINGS, {}), { filter: "unstaged" });
+  assert.deepEqual(mergeSettings(DEFAULT_SETTINGS, { filter: "all" }), { filter: "all" });
+  const problems = [];
+  const merged = mergeSettings(DEFAULT_SETTINGS, { filter: "bogus", nope: 1 }, problems);
+  assert.equal(merged.filter, "unstaged");
+  assert.equal(problems.length, 2);
+});
+
+test("schema, mod.json and defaults agree", () => {
+  const schema = JSON.parse(fs.readFileSync(path.join(MOD, "mod.schema.json"), "utf8"));
+  const mod = JSON.parse(fs.readFileSync(path.join(MOD, "mod.json"), "utf8"));
+  const props = schema.properties.settings.properties;
+  assert.deepEqual(Object.keys(props).sort(), Object.keys(DEFAULT_SETTINGS).sort());
+  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+    assert.equal(props[key].default, value, `${key} default`);
+    assert.deepEqual(props[key].enum, ENUMS[key], `${key} enum`);
+  }
+  assert.equal(mod.$schema, "./mod.schema.json");
+  assert.equal(mod.place, "none");
+  assert.match(mod.version, /^\d+\.\d+\.\d+$/);
+});
+
+test("keys: the spec's actions are bound, the exclusions are not", () => {
+  const actions = new Set(BINDINGS.map((b) => b.action));
+  const expected = [
+    "down", "up", "page_down", "page_up", "home", "end",
+    "scroll_left", "scroll_right", "next_item", "prev_item", "file_picker",
+    "next_hunk", "prev_hunk", "toggle_pane",
+    "annotate_line", "annotate_file", "annotation_list", "next_annotation", "prev_annotation", "delete_annotation",
+    "toggle_collapsed", "toggle_compact", "toggle_wrap", "toggle_tree", "toggle_line_numbers", "toggle_hunk",
+    "mark_reviewed", "filter_annotated", "toggle_untracked", "info", "help", "reload", "quit", "discard_quit",
+    "filter_unstaged", "filter_staged", "filter_all", "filter_reviewed",
+  ];
+  for (const a of expected) assert.ok(actions.has(a), `missing ${a}`);
+  for (const gone of ["theme_select", "search", "open_file_in_editor", "open_editor", "toggle_blame", "toggle_word_diff", "flush_output", "half_page_down", "half_page_up", "diff_down", "diff_up", "focus_tree", "focus_diff"]) {
+    assert.ok(!actions.has(gone), `excluded ${gone} is bound`);
+  }
+});
+
+test("resolveBinding: keystrokes, shifted punctuation, modifiers", () => {
+  assert.equal(resolveBinding({ keystroke: "down" }), "down");
+  assert.equal(resolveBinding({ keystroke: "j" }), null, "vim letters are not bound");
+  assert.equal(resolveBinding({ keystroke: "shift-j" }), null);
+  assert.equal(resolveBinding({ keystroke: "shift-2", key_char: "@", modifiers: {} }), "annotation_list");
+  assert.equal(resolveBinding({ keystroke: "shift-]", key_char: "}", modifiers: {} }), "next_annotation");
+  assert.equal(resolveBinding({ keystroke: "shift-2", key_char: "@", modifiers: { cmd: true } }), null);
+  assert.equal(resolveBinding({ keystroke: "x" }), null);
+});
+
+// ----- the session, with a stub gateway -----
+
+const SAMPLE_B = SAMPLE.replaceAll("src/app.js", "b.js");
+
+function stubGateway(overrides = {}) {
+  return {
+    snapshot: async () => ({
+      branch: "main",
+      paths: [],
+      nameStatus: "M\0src/app.js\0A\0b.js\0",
+      diff: SAMPLE + SAMPLE_B,
+      untracked: [],
+    }),
+    content: async () => "one\ntwo\n",
+    ...overrides,
+  };
+}
+
+const SOURCE = { tab: "t1", space: "s1", agent: "a1", machine: null, root: "/repo" };
+
+test("session: open ingests the snapshot, tree and first selection", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  assert.equal(s.branch, "main");
+  assert.deepEqual(s.order, ["b.js", "src/app.js"]);
+  assert.equal(s.selected, "b.js");
+  assert.deepEqual(s.rows.map((r) => r.node.path), ["src", "src/app.js", "b.js"]);
+  assert.ok(s.diffRows.length > 0);
+  assert.equal(s.loading, false);
+  assert.equal(s.untracked, true, "untracked shown by default");
+});
+
+test("session: moving in the tree selects the file at once", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.pane = "tree";
+  await s.move(-1); // onto the src folder: shown file unchanged
+  assert.equal(s.selected, "b.js");
+  await s.move(1); // onto src/app.js: shown at once, no Enter
+  assert.equal(s.selected, "src/app.js");
+  await s.move(1); // onto b.js
+  assert.equal(s.selected, "b.js");
+  assert.equal(s.rows[s.treeCursor].node.path, "b.js");
+});
+
+test("session: annotate, replace, hunk expansion, delete", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.pane = "diff";
+  s.diffCursor = s.lineRows().find(({ r }) => r.type === "+").i;
+  const line = s.annotationLine(s.cursorLine());
+  s.annotate({ file: "src/app.js", line, type: "+" }, "first");
+  s.annotate({ file: "src/app.js", line, type: "+" }, "second");
+  assert.equal(s.annotations.size, 1);
+  assert.equal(s.annotations.get("src/app.js", line, "+").text, "second");
+  s.annotate({ file: "src/app.js", line, type: "+" }, "fix this hunk");
+  assert.ok(s.annotations.get("src/app.js", line, "+").endLine > line);
+  s.deleteAtCursor();
+  assert.equal(s.annotations.size, 0);
+});
+
+test("session: message carries context and order", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "rename");
+  s.annotate({ file: "b.js", line: 0, type: "file" }, "whole file");
+  const out = s.message();
+  assert.ok(out.indexOf("## b.js (file-level)") < out.indexOf("## src/app.js:2 (+)"));
+  assert.ok(out.includes("```js\nconst b = 3;\n```"));
+});
+
+test("session: annotated-only filter and reviewed marks", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "b.js", line: 1, type: "+" }, "note");
+  s.annotatedOnly = true;
+  s.rebuildTree();
+  assert.deepEqual(s.order, ["b.js"]);
+  s.annotatedOnly = false;
+  s.rebuildTree();
+  s.markReviewed();
+  assert.ok(s.reviewed.has("b.js"));
+  s.markReviewed();
+  assert.equal(s.reviewed.size, 0);
+});
+
+test("session: all mode reads content lazily on select", async () => {
+  let reads = 0;
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: ["a.txt", "dir/b.txt"], nameStatus: "", diff: "", untracked: [] }),
+    content: async () => { reads++; return "one\ntwo\n"; },
+  }));
+  await s.open(SOURCE, "all");
+  assert.equal(reads, 1); // first file only
+  assert.equal(s.files.get("dir/b.txt").lazy, true);
+  await s.select("dir/b.txt");
+  assert.equal(reads, 2);
+  assert.deepEqual(s.files.get("dir/b.txt").newContent, ["one", "two"]);
+  assert.equal(s.diffRows.length, 2);
+});
+
+test("session: hunk and annotation navigation", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.pane = "diff";
+  // One hunk: stepping past it stays put.
+  assert.equal(s.stepHunk(1), null);
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "one");
+  s.annotate({ file: "b.js", line: 1, type: "+" }, "two");
+  const lineRow = s.lineRows().find(({ r }) => r.newLine === 2);
+  s.diffCursor = lineRow.i;
+  const at = await s.stepAnnotation(-1);
+  assert.equal(s.selected, "b.js");
+  assert.equal(s.diffCursor, at);
+});
+
+test("session: picker matches substrings case-insensitively", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  assert.deepEqual(s.pickerMatches("APP"), ["src/app.js"]);
+  assert.deepEqual(s.pickerMatches(""), ["b.js", "src/app.js"]);
+});
+
+test("file-icons: rule precedence, open folders, fallbacks", () => {
+  const table = {
+    file: "file", folder: "folder",
+    fileNames: { makefile: "makefile" },
+    folderNames: { ".github/workflows": "workflow" },
+    fileExtensions: { js: "javascript", "test.js": "test" },
+    open: { folder: "folder-open" },
+  };
+  assert.equal(fileIcon(null, "a.js"), null);
+  assert.equal(fileIcon(table, "src/app.js"), "mods/better-icons/icons/javascript.svg");
+  assert.equal(fileIcon(table, "src/app.test.js"), "mods/better-icons/icons/test.svg");
+  assert.equal(fileIcon(table, "Makefile"), "mods/better-icons/icons/makefile.svg");
+  assert.equal(fileIcon(table, "src", { dir: true, open: true }), "mods/better-icons/icons/folder-open.svg");
+  assert.equal(fileIcon(table, "x.unknownext"), "mods/better-icons/icons/file.svg");
+  assert.equal(isLight("#ffffff"), true);
+  assert.equal(isLight("#101014"), false);
+});
+
+test("session: inline comments, quiet folds, syntax runs", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  assert.ok(!s.diffRows.some((r) => r.kind === "hunk"), "no @@ header rows");
+  assert.ok(s.diffRows.filter((r) => r.kind === "line").every((r) => r.runs), "syntax runs per row");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "rename this");
+  s.buildDiffRows();
+  const at = s.diffRows.findIndex((r) => r.kind === "line" && r.newLine === 2);
+  assert.equal(s.diffRows[at + 1].kind, "comment");
+  assert.equal(s.diffRows[at + 1].text, "rename this");
+  s.diffCursor = at;
+  s.toggleView("hunk");
+  assert.ok(s.diffRows.some((r) => r.kind === "folded"));
+  assert.ok(s.diffRows.some((r) => r.kind === "comment"), "comments survive the fold");
+  s.toggleView("hunk");
+  assert.ok(!s.diffRows.some((r) => r.kind === "folded"));
+});
+
+test("session: hiding reviewed files filters the tree", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.reviewed.add("b.js");
+  s.hideReviewed = true;
+  s.rebuildTree();
+  assert.deepEqual(s.order, ["src/app.js"]);
+  s.hideReviewed = false;
+  s.rebuildTree();
+  assert.deepEqual(s.order, ["b.js", "src/app.js"]);
+});
+
+test("session: marking reviewed while hidden removes the file at once", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.hideReviewed = true;
+  s.rebuildTree();
+  assert.deepEqual(s.order, ["b.js", "src/app.js"]);
+  s.pane = "tree";
+  s.treeCursor = 0; // b.js
+  s.markReviewed();
+  assert.deepEqual(s.order, ["src/app.js"], "marked file leaves the tree immediately");
+  s.pane = "diff"; // the shown file is still b.js: Space unmarks it
+  s.markReviewed();
+  assert.ok(!s.reviewed.has("b.js"));
+  assert.deepEqual(s.order, ["b.js", "src/app.js"], "unmarked file comes back");
+});
+
+test("syntax: own lexer kinds, carried block and template state", () => {
+  assert.equal(languageOf("a/b.js"), "js");
+  assert.equal(languageOf("x.unknown"), null);
+  assert.deepEqual(tokenizeLine("const x = 1;", "js").runs.map((r) => r.kind), ["keyword", null, "number", null]);
+  assert.deepEqual(tokenizeLine('let s = "hi";', "js").runs.map((r) => r.kind), ["keyword", null, "string", null]);
+  assert.deepEqual(tokenizeLine("// note", "js").runs.map((r) => r.kind), ["comment"]);
+  const b1 = tokenizeLine("/* open", "js");
+  assert.equal(b1.state.block, true);
+  const b2 = tokenizeLine("still */ const x", "js", b1.state);
+  assert.equal(b2.state.block, false);
+  assert.equal(b2.runs[0].kind, "comment");
+  assert.ok(b2.runs.some((r) => r.kind === "keyword"));
+  const t1 = tokenizeLine("const t = `open", "js");
+  assert.equal(t1.state.tpl, true);
+  const t2 = tokenizeLine("close`;", "js", t1.state);
+  assert.equal(t2.state.tpl, false);
+  assert.equal(t2.runs[0].kind, "string");
+  assert.deepEqual(tokenizeLine("# Title", "md").runs.map((r) => r.kind), ["keyword"]);
+  assert.deepEqual(tokenizeLine("plain text", null).runs.map((r) => r.kind), [null]);
+});
+
+test("wrappedLines: greedy word wrap counts whole lines", () => {
+  const { wrappedLines } = sandbox;
+  assert.equal(wrappedLines("short", 40), 1);
+  assert.equal(wrappedLines("aaa bbb ccc", 6), 3);
+  assert.equal(wrappedLines("aaa bbb ccc", 7), 2);
+  assert.equal(wrappedLines("aaa bbb ccc", 8), 2);
+  assert.equal(wrappedLines("x".repeat(25), 10), 3);
+  assert.equal(wrappedLines("", 40), 1);
+});
+
+test("session: Space in the diff marks reviewed and advances", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  s.pane = "diff";
+  assert.equal(s.selected, "b.js");
+  s.markReviewed();
+  assert.ok(s.reviewed.has("b.js"));
+  await s.stepFile(1);
+  assert.equal(s.selected, "src/app.js");
+  await s.stepFile(1);
+  assert.equal(s.selected, "src/app.js", "no next file: stay");
+});
