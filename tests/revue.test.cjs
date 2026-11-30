@@ -34,7 +34,7 @@ const NAMES = [
   "fileIcon", "isLight",
   "tokenizeLine", "languageOf",
   "wrappedLines",
-  "CHAR_W", "wrapChars", "rowHeightFor",
+  "CHAR_W", "GUTTER_W", "LANE_W", "CELL_GAP", "textStart", "wrapChars", "rowHeightFor",
 ];
 vm.runInContext(source + `\n;Object.assign(globalThis, { ${NAMES.join(", ")} });`, sandbox, { filename: "revue-glue.js" });
 const {
@@ -47,7 +47,7 @@ const {
   fileIcon, isLight,
   tokenizeLine, languageOf,
   wrappedLines,
-  CHAR_W, wrapChars, rowHeightFor,
+  CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor,
 } = sandbox;
 
 const SAMPLE = [
@@ -453,12 +453,13 @@ test("syntax: own lexer kinds, carried block and template state", () => {
   assert.deepEqual(tokenizeLine("plain text", null).runs.map((r) => r.kind), [null]);
 });
 
-test("layout: the wrap column follows the measured pane width", () => {
+test("layout: the wrap column subtracts exactly the rendered lanes", () => {
   const cs = 14;
-  const shown = wrapChars(900 - 280, cs);
-  const hidden = wrapChars(900, cs);
-  assert.ok(hidden > shown, "hiding the tree widens the wrap column");
-  assert.equal(wrapChars(100, cs), 20, "the column never collapses below 20 chars");
+  assert.equal(textStart(cs, true), cs * (GUTTER_W * 2 + LANE_W) + CELL_GAP * 3, "two gutters, the comment lane, three gaps between four columns");
+  assert.equal(textStart(cs, false), cs * LANE_W + CELL_GAP, "with the gutters hidden only the comment lane stands left of the text");
+  assert.equal(wrapChars(900, cs, true), Math.floor((900 - textStart(cs, true)) / (cs * CHAR_W)), "what wrapChars removes is what codeCell draws");
+  assert.ok(wrapChars(900, cs, false) > wrapChars(900, cs, true), "hiding the gutters widens the column");
+  assert.equal(wrapChars(100, cs, true), 20, "the column never collapses below 20 chars");
 });
 
 test("layout: row heights keep one pitch unwrapped and whole pitches wrapped", () => {
@@ -613,6 +614,61 @@ test("session: horizontal scroll clamps to the longest line", async () => {
   assert.equal(s.diffX, longest);
   s.scrollHorizontal(-10000);
   assert.equal(s.diffX, 0);
+});
+
+test("session: either scroll direction answers the diff", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.pane = "tree";
+  s.scrollHorizontal(-8);
+  assert.equal(s.pane, "diff", "scrolling left is looking at the code too");
+});
+
+test("session: a superseded reload cannot overwrite the newer snapshot", async () => {
+  let n = 0;
+  let releaseLate;
+  const s = new ReviewSession(stubGateway({
+    snapshot: () => {
+      n++;
+      const snap = { branch: `b${n}`, paths: [], nameStatus: "", diff: n === 1 ? SAMPLE : SAMPLE.replaceAll("src/app.js", "z.js"), untracked: [] };
+      if (n === 1) return new Promise((r) => { releaseLate = () => r(snap); });
+      return Promise.resolve(snap);
+    },
+  }));
+  s.source = SOURCE;
+  const late = s.reload();
+  const quick = s.reload();
+  await quick;
+  assert.equal(s.branch, "b2");
+  releaseLate();
+  await late;
+  assert.equal(s.branch, "b2", "the late first read lands on the floor, not on the screen");
+});
+
+test("session: submitting an empty comment removes it", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  assert.equal(s.annotations.size, 1);
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "");
+  assert.equal(s.annotations.size, 0);
+  assert.ok(!s.diffRows.some((r) => r.kind === "comment"), "the inline row goes with it");
+});
+
+test("session: select and jump report the position to reveal", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  assert.deepEqual(await s.select("src/app.js"), { pane: "diff", index: 0 }, "a plain select starts at the top");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  await s.select("b.js");
+  const jump = await s.jumpToAnnotation({ file: "src/app.js", line: 2, type: "+" });
+  assert.equal(jump.pane, "diff");
+  assert.ok(jump.index > 0, "the jumped line is not the top row");
+  assert.equal(s.diffCursor, jump.index);
+  const row = s.diffRows[jump.index];
+  assert.ok(row.newLine === 2 || row.oldLine === 2, "the position names the annotated line");
 });
 
 test("session: a failed reload keeps the old snapshot and reports the error", async () => {

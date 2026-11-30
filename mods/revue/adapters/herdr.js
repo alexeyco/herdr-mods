@@ -29,7 +29,7 @@ export async function resolveSource() {
   if (!agent) return { error: "No agent in this tab — review comments would have nowhere to go." };
   const root = await resolveRoot(f?.cwd || space?.folder, space?.machine);
   if (!root) return { error: "Not a git repository" };
-  return { source: { tab: f.tab, space: space.id, agent: agent.address, machine: space?.machine ?? null, root } };
+  return { source: { tab: f.tab, space: space?.id ?? null, agent: agent.address, machine: space?.machine ?? null, root } };
 }
 
 export function createGateway() {
@@ -76,8 +76,10 @@ export function createGateway() {
       notify({ title: "Revue", body, level: "error" });
     },
 
-    warn(body) {
-      notify({ title: "Revue settings", body });
+    // `title` names the kind of notice: settings problems and snapshot
+    // warnings are different things, and a wrong title misfiles the report.
+    warn(body, title = "Revue") {
+      notify({ title, body });
     },
 
     close(overlay) {

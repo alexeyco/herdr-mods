@@ -64,7 +64,7 @@ export default class Revue extends View {
 
   async start(cx) {
     const { settings, problems } = await loadSettings("revue", DEFAULT_SETTINGS);
-    if (problems.length) this.g.warn(problems.join("; "));
+    if (problems.length) this.g.warn(problems.join("; "), "Revue settings");
     const { source, error } = await resolveSource();
     if (error) {
       this.g.error(error);
@@ -98,17 +98,16 @@ export default class Revue extends View {
   key(e, cx) {
     if (this.modal) return this.modalKey(e, cx);
     if (this.s.error) {
-      if (e.keystroke === "escape") {
-        cx.stop_propagation();
-        return;
-      }
-      if (e.keystroke === "enter") {
-        cx.stop_propagation();
-        this.reload(cx);
-      } else if (e.keystroke === "q") {
-        cx.stop_propagation();
-        this.closeOrConfirm(cx);
-      }
+      // The error panel owns the keyboard as the popups do: with unsent
+      // annotations on screen no key reaches Herdr. Enter retries, q leaves
+      // (asking first), and the mode keys answer too — an oversized diff is
+      // narrowed by switching, not only by closing.
+      cx.stop_propagation();
+      const action = resolveBinding(e);
+      if (e.keystroke === "enter") this.reload(cx);
+      else if (action === "quit") this.closeOrConfirm(cx);
+      else if (["filter_unstaged", "filter_staged", "filter_all", "toggle_untracked"].includes(action)) this.act(action, cx);
+      cx.notify();
       return;
     }
     // While the inline editor is open the keyboard belongs to its input:
@@ -149,28 +148,13 @@ export default class Revue extends View {
 
   modalKey(e, cx) {
     const m = this.modal;
-    // Esc closes the mod's own popups. It is stopped here so Herdr's native
-    // dismissal never sees it: the review and its annotations stay safe.
+    // While the mod's own popup is open, no key escapes to Herdr — not even
+    // the unhandled ones: a `q` over a popup must never reach the host and
+    // drop the annotations. Esc closes the popup; Enter commits or closes.
+    cx.stop_propagation();
     if (e.keystroke === "escape") {
-      cx.stop_propagation();
       this.closeModal();
-      cx.notify();
-      return;
-    }
-    if (e.keystroke === "enter" && m.kind === "info") {
-      cx.stop_propagation();
-      this.closeModal();
-      cx.notify();
-      return;
-    }
-    if (m.kind === "confirm") {
-      if (e.keystroke === "enter") {
-        cx.stop_propagation();
-        this.confirmYes(cx);
-      }
-      return;
-    }
-    if (m.kind === "list") {
+    } else if (m.kind === "list") {
       const entries = this.s.annotations.list();
       if (e.keystroke === "down") m.cursor = Math.min(entries.length - 1, m.cursor + 1);
       else if (e.keystroke === "up") m.cursor = Math.max(0, m.cursor - 1);
@@ -181,15 +165,15 @@ export default class Revue extends View {
           this.handle.focus();
           cx.notify();
         });
-      } else return;
-      cx.stop_propagation();
-      cx.notify();
-      return;
+      }
+    } else if (e.keystroke === "enter") {
+      if (m.kind === "info") this.closeModal();
+      else if (m.kind === "confirm") this.confirmYes(cx);
     }
+    cx.notify();
   }
 
   closeModal() {
-    this.modal.state?.release();
     this.modal = null;
     this.handle.focus();
   }
@@ -222,22 +206,18 @@ export default class Revue extends View {
     // One delivery at a time: q, Q and R wait until the send settles.
     if (this.sending && (action === "quit" || action === "discard_quit" || action === "reload")) return;
     const s = this.s;
-    const reveal = (pos) => {
-      if (pos?.pane === "tree") this.treeScroll.scroll_to_item(pos.index, "center");
-      else if (pos?.pane === "diff") this.diffScroll.scroll_to_item(pos.index, "center");
-    };
     const async = (fn) => cx.spawn(async (cx) => { await fn(); cx.notify(); });
     switch (action) {
-      case "down": async(async () => reveal(await s.move(1))); break;
-      case "up": async(async () => reveal(await s.move(-1))); break;
-      case "page_down": async(async () => reveal(await s.move(20))); break;
-      case "page_up": async(async () => reveal(await s.move(-20))); break;
-      case "home": async(async () => reveal(await s.move(-Infinity))); break;
-      case "end": async(async () => reveal(await s.move(Infinity))); break;
+      case "down": async(async () => this.reveal(await s.move(1))); break;
+      case "up": async(async () => this.reveal(await s.move(-1))); break;
+      case "page_down": { const p = this.pageRows(); async(async () => this.reveal(await s.move(p))); break; }
+      case "page_up": { const p = this.pageRows(); async(async () => this.reveal(await s.move(-p))); break; }
+      case "home": async(async () => this.reveal(await s.move(-Infinity))); break;
+      case "end": async(async () => this.reveal(await s.move(Infinity))); break;
       case "scroll_left": s.scrollHorizontal(-8); break;
       case "scroll_right": s.scrollHorizontal(8); break;
-      case "next_hunk": reveal({ pane: "diff", index: s.stepHunk(1) }); break;
-      case "prev_hunk": reveal({ pane: "diff", index: s.stepHunk(-1) }); break;
+      case "next_hunk": this.reveal({ pane: "diff", index: s.stepHunk(1) }); break;
+      case "prev_hunk": this.reveal({ pane: "diff", index: s.stepHunk(-1) }); break;
       case "toggle_pane": s.togglePane(); this.revealPane(); break;
       case "annotate_line": {
         const r = s.cursorLine();
@@ -250,8 +230,8 @@ export default class Revue extends View {
       case "annotation_list":
         if (s.annotations.size) this.modal = { kind: "list", cursor: 0 };
         break;
-      case "next_annotation": async(async () => reveal({ pane: "diff", index: await s.stepAnnotation(1) })); break;
-      case "prev_annotation": async(async () => reveal({ pane: "diff", index: await s.stepAnnotation(-1) })); break;
+      case "next_annotation": async(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(1) })); break;
+      case "prev_annotation": async(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(-1) })); break;
       case "delete_annotation": s.deleteAtCursor(); break;
       case "toggle_collapsed": s.toggleView("collapsed"); break;
       case "toggle_compact": s.toggleView("compact"); break;
@@ -261,8 +241,9 @@ export default class Revue extends View {
       case "toggle_hunk": s.toggleView("hunk"); break;
       case "mark_reviewed":
         s.markReviewed();
-        // In the diff, Space means "reviewed, next": advance when there is one.
-        if (s.pane === "diff") async(() => s.stepFile(1));
+        // In the diff, Space means "reviewed, next": advance when there is
+        // one, and bring the new file's top row on screen.
+        if (s.pane === "diff") async(async () => this.reveal(await s.stepFile(1)));
         break;
       case "filter_annotated": s.toggleAnnotatedOnly(); break;
       case "toggle_untracked":
@@ -280,13 +261,29 @@ export default class Revue extends View {
         break;
       case "quit": async(() => this.quit(cx)); break;
       case "discard_quit":
-        this.modal = { kind: "confirm", text: s.annotations.size ? `Discard ${s.annotations.size} comment(s)?` : "Discard and close?", action: "discard" };
+        // Nothing to discard: no confirmation ritual, just close.
+        if (!s.annotations.size) { this.g.close(this.p.overlay); break; }
+        this.modal = { kind: "confirm", text: `Discard ${s.annotations.size} comment(s)?`, action: "discard" };
         break;
     }
   }
 
-  // Bring the cursor of the pane we just moved to on screen: a highlight
+  // Bring the position a session operation returned on screen: a highlight
   // off-screen reads as "the key did nothing".
+  reveal(pos) {
+    if (pos?.pane === "tree") this.treeScroll.scroll_to_item(pos.index, "center");
+    else if (pos?.pane === "diff") this.diffScroll.scroll_to_item(pos.index, "center");
+  }
+
+  // One page of movement: the rows that fit the measured panel. Until the
+  // first measurement lands, twenty rows stand in.
+  pageRows() {
+    const h = this.size?.height;
+    if (!h) return 20;
+    return Math.max(4, Math.floor(Math.max(0, h - 60) / rowHeight()));
+  }
+
+  // Bring the cursor of the pane we just switched to on screen.
   revealPane() {
     if (this.s.pane === "tree") this.treeScroll.scroll_to_item(this.s.treeCursor, "center");
     else this.diffScroll.scroll_to_item(this.s.diffCursor, "center");
@@ -374,8 +371,48 @@ export default class Revue extends View {
         .h(26).flex_1().min_w(0).px(8).bg(t.background).border(1).border_color(t.input).rounded(RADIUS));
   }
 
-  editEl() {
-    return this.buildEditEl();
+  // The callbacks the UI draws with: every mouse route into the session.
+  // A click that leaves the commented file closes the editor: it belongs to
+  // that line, and keeping it open would strand the keyboard on an invisible
+  // input (the review keys answer the editor's file only).
+  hooks() {
+    const s = this.s;
+    return {
+      treeScroll: this.treeScroll,
+      diffScroll: this.diffScroll,
+      diffHeights: (sess, chars) => this.diffHeights(sess, chars),
+      onDiffSize: (size, cx) => {
+        this.diffW = size.width;
+        cx.notify();
+      },
+      onClose: (cx) => this.closeOrConfirm(cx),
+      onRetry: (cx) => this.reload(cx),
+      onFilter: (value, cx) => {
+        if (this.editing) this.cancelEdit();
+        this.handle.focus();
+        if (s.setFilter(value)) this.reload(cx);
+      },
+      onUntracked: (_e, cx) => {
+        if (this.editing) this.cancelEdit();
+        this.handle.focus();
+        this.act("toggle_untracked", cx);
+      },
+      onUnreviewed: (_e, cx) => { this.handle.focus(); this.act("filter_reviewed", cx); },
+      onWrap: (_e, cx) => { this.handle.focus(); this.act("toggle_wrap", cx); },
+      onAction: (action, cx) => { this.handle.focus(); this.act(action, cx); },
+      onTreeClick: (key, cx) => {
+        if (!this.editing) this.handle.focus();
+        const path = s.clickTree(key);
+        if (path && this.editing && path !== this.editing.target.file) this.cancelEdit();
+        if (path) cx.spawn(async (cx) => { await s.select(path); cx.notify(); });
+        cx.notify();
+      },
+      onDiffClick: (key, cx) => {
+        if (!this.editing) this.handle.focus();
+        s.clickDiff(key);
+        cx.notify();
+      },
+    };
   }
 
   // ----- render -----
@@ -421,36 +458,9 @@ export default class Revue extends View {
     if (s.loading) {
       return root.child(div().flex_1().flex().items_center().justify_center().text_color(t.muted).child("Loading…"));
     }
-    const hooks = {
-      treeScroll: this.treeScroll,
-      diffScroll: this.diffScroll,
-      diffHeights: (sess, chars) => this.diffHeights(sess, chars),
-      onDiffSize: (size, cx) => {
-        this.diffW = size.width;
-        cx.notify();
-      },
-      onClose: (cx) => this.closeOrConfirm(cx),
-      onRetry: (cx) => this.reload(cx),
-      onFilter: (value, cx) => {
-        this.handle.focus();
-        if (s.setFilter(value)) this.reload(cx);
-      },
-      onUntracked: (_e, cx) => { this.handle.focus(); this.act("toggle_untracked", cx); },
-      onUnreviewed: (_e, cx) => { this.handle.focus(); this.act("filter_reviewed", cx); },
-      onWrap: (_e, cx) => { this.handle.focus(); this.act("toggle_wrap", cx); },
-      onAction: (action, cx) => { this.handle.focus(); this.act(action, cx); },
-      onTreeClick: (key, cx) => {
-        if (!this.editing) this.handle.focus();
-        const path = s.clickTree(key);
-        if (path) cx.spawn(async (cx) => { await s.select(path); cx.notify(); });
-        cx.notify();
-      },
-      onDiffClick: (key, cx) => {
-        if (!this.editing) this.handle.focus();
-        s.clickDiff(key);
-        cx.notify();
-      },
-    };
+    // The callbacks the UI draws with: every mouse route into the session.
+    // One named seam, the same shape ui/render.js expects.
+    const hooks = this.hooks();
     if (s.error) {
       return root.child(ui.errorPanel(s, t, hooks));
     }
@@ -460,7 +470,7 @@ export default class Revue extends View {
     const m = this.modal;
     return root
       .child(ui.header(s, t))
-      .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.editEl(), this.diffW, this.editScroll))
+      .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.buildEditEl(), this.diffW, this.editScroll))
       .child(ui.statusBar(s, t, hooks, this.editing, this.sending))
       .when(m, (el) => el.child(ui.modal(m, s, t, {
         yes: (cx) => this.confirmYes(cx),

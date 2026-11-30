@@ -32,6 +32,7 @@ export class ReviewSession {
     this.pendingJump = null;
     this.loading = true;
     this.refreshing = false;
+    this.reloadSeq = 0;
     this.error = null;
     this.unreadable = new Set();
     this.lostFiles = [];
@@ -48,8 +49,11 @@ export class ReviewSession {
 
   // A refresh keeps the previous snapshot on screen: `loading` covers the
   // first open only, `refreshing` drives the quiet indicator. A failed read
-  // leaves the old data in place and reports through `error`.
+  // leaves the old data in place and reports through `error`. Reloads can
+  // overlap (fast mode switches, repeated R): a generation number lets a
+  // superseded read drop its result instead of overwriting the newer one.
   async reload() {
+    const seq = ++this.reloadSeq;
     this.error = null;
     this.refreshing = true;
     if (!this.files.size) this.loading = true;
@@ -57,9 +61,10 @@ export class ReviewSession {
     try {
       snap = await this.g.snapshot(this.source, this.filter, this.untracked);
     } catch (e) {
-      this.fail(e.message);
+      if (seq === this.reloadSeq) this.fail(e.message);
       return;
     }
+    if (seq !== this.reloadSeq) return;
     this.branch = snap.branch;
     const files = new Map();
     if (this.filter === "all") {
@@ -84,6 +89,7 @@ export class ReviewSession {
     this.rebuildTree();
     if (!this.selected || !files.has(this.selected)) this.selected = this.order[0] ?? null;
     if (this.selected) await this.ensureContent(this.selected);
+    if (seq !== this.reloadSeq) return; // a newer reload took over while content read
     this.buildDiffRows();
     // Annotations are kept across a reload, but a file that left the snapshot
     // can no longer quote its lines: the view warns about these.
@@ -271,6 +277,8 @@ export class ReviewSession {
 
   // ----- selection and jumps -----
 
+  // Selecting shows the file from where the cursor stands: at the top, or at
+  // a pending jump's line. The returned position is what the view scrolls to.
   async select(path) {
     this.selected = path;
     this.diffCursor = 0;
@@ -284,19 +292,20 @@ export class ReviewSession {
     // rebuild cannot match a key from the previous file.
     this.diffRows = [];
     this.buildDiffRows();
-    this.applyPendingJump();
+    return this.applyPendingJump() ?? { pane: "diff", index: this.diffCursor };
   }
 
   applyPendingJump() {
-    if (!this.pendingJump || this.pendingJump.file !== this.selected) return;
+    if (!this.pendingJump || this.pendingJump.file !== this.selected) return null;
     const { line } = this.pendingJump;
     this.pendingJump = null;
     const found = this.lineRows().find(({ r }) => r.newLine === line || r.oldLine === line);
     if (found) {
       this.diffCursor = found.i;
       this.pane = "diff";
+      return { pane: "diff", index: found.i };
     }
-    return found?.i ?? null;
+    return null;
   }
 
   jumpToAnnotation(a) {
@@ -312,7 +321,8 @@ export class ReviewSession {
     const from = i === -1 ? Math.min(this.treeCursor, this.order.length - 1) : i;
     const step = i === -1 && delta > 0 ? 0 : delta;
     const next = this.order[Math.min(this.order.length - 1, Math.max(0, from + step))];
-    if (next) await this.select(next);
+    if (next) return this.select(next);
+    return null;
   }
 
   stepHunk(delta) {
@@ -363,8 +373,13 @@ export class ReviewSession {
 
   // ----- annotations -----
 
+  // Annotating replaces the note on the same line. Submitting an empty text
+  // clears it: an emptied editor means "remove this comment", not silence.
   annotate(target, text) {
-    if (!text) return;
+    if (!text) {
+      if (this.annotations.delete(target.file, target.line, target.type)) this.buildDiffRows();
+      return;
+    }
     let endLine = null;
     if (/\bhunk\b/i.test(text) && target.line > 0) {
       const range = hunkRange(this.files.get(target.file), target.line);
@@ -467,12 +482,13 @@ export class ReviewSession {
   }
 
   // Horizontal scroll stays inside the longest line: past it there is only
-  // blank space.
+  // blank space. Either direction means the person is looking at the code, so
+  // the diff takes the cursor alike.
   scrollHorizontal(delta) {
     let longest = 0;
     for (const r of this.diffRows) if (r.kind === "line" && r.text.length > longest) longest = r.text.length;
     this.diffX = Math.min(longest, Math.max(0, this.diffX + delta));
-    if (delta > 0) this.pane = "diff";
+    this.pane = "diff";
   }
 
   // ----- delivery -----

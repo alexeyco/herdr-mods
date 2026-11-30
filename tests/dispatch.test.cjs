@@ -28,6 +28,11 @@ const SAMPLE = [
   "-const y = 2;",
   "+const y = 3;",
   "",
+  "diff --git a/b.js b/b.js",
+  "@@ -1,1 +1,1 @@",
+  "-const z = 1;",
+  "+const z = 2;",
+  "",
 ].join("\n");
 
 function element() {
@@ -53,7 +58,7 @@ function element() {
   return proxy;
 }
 
-const calls = { closed: [], notified: [], sent: [], scrolled: [] };
+const calls = { closed: [], notified: [], sent: [], scrolled: [], stopped: [] };
 let keyboard = false;
 let focusCalls = 0;
 const handles = [];
@@ -84,7 +89,7 @@ const cx = {
   spawn: (fn) => Promise.resolve(fn(cx)),
   timer: { after: (ms, fn) => { pendingTimers.push(fn); return pendingTimers.length; }, every: () => {} },
   notify: () => calls.notified.push(1),
-  stop_propagation: () => {},
+  stop_propagation: () => calls.stopped.push(1),
 };
 const sandbox = {
   console,
@@ -152,6 +157,7 @@ async function openedView() {
   calls.notified.length = 0;
   calls.sent.length = 0;
   calls.scrolled.length = 0;
+  calls.stopped.length = 0;
   const view = new sandbox.Revue();
   view.init({}, cx);
   await view.start(cx);
@@ -394,4 +400,99 @@ test("git: a failed or oversized read throws instead of returning empty output",
   execImpl = () => ({ code: 0, stdout: "x".repeat(8 * 1024 * 1024), stderr: "" });
   await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /8 MiB/);
   execImpl = null;
+});
+
+test("dispatch: Enter in the annotations list jumps to the line and reveals it", async () => {
+  const view = await openedView();
+  assert.equal(view.s.selected, "a.js");
+  view.s.annotate({ file: "b.js", line: 1, type: "+" }, "note");
+  view.key({ keystroke: "shift-2", key_char: "@", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "list");
+  calls.scrolled.length = 0;
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.modal, null);
+  assert.equal(view.s.selected, "b.js");
+  assert.ok(calls.scrolled.length > 0, "the jumped line is scrolled into view");
+  assert.ok(view.handle.is_focused(), "the keyboard returns to the review");
+});
+
+test("dispatch: opening another file closes a stale comment editor", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  assert.ok(view.editing);
+  view.hooks().onTreeClick("b.js", cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.editing, null, "an editor left behind by a file switch would eat every key");
+  assert.equal(view.s.selected, "b.js");
+  view.render(cx);
+});
+
+test("dispatch: an open popup keeps every key from the host", async () => {
+  const view = await openedView();
+  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "keep");
+  view.key({ keystroke: "i", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "info");
+  calls.stopped.length = 0;
+  view.key({ keystroke: "q", modifiers: {} }, cx);
+  assert.equal(view.modal?.kind, "info", "q over a popup does not quit");
+  assert.ok(calls.stopped.length > 0, "and it never reaches the host");
+  assert.deepEqual(calls.closed, [], "the overlay stays open");
+});
+
+test("dispatch: the error panel owns the keyboard and answers the mode keys", async () => {
+  execImpl = (cmd, args) => {
+    const a = args ?? [];
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    throw new Error("git diff failed");
+  };
+  const view = await openedView();
+  assert.ok(view.s.error);
+  calls.stopped.length = 0;
+  view.key({ keystroke: "z", modifiers: {} }, cx);
+  assert.ok(calls.stopped.length > 0, "nothing escapes while unsent annotations are on screen");
+  view.key({ keystroke: "2", modifiers: {} }, cx);
+  assert.equal(view.s.filter, "staged", "the modes answer: an oversized diff can be narrowed");
+  execImpl = null;
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.s.error, null);
+});
+
+test("dispatch: Q with no annotations closes without a confirmation", async () => {
+  const view = await openedView();
+  view.key({ keystroke: "shift-q", modifiers: {} }, cx);
+  assert.equal(view.modal, null, "nothing to discard: no ritual");
+  assert.deepEqual(calls.closed, ["ov1"]);
+});
+
+test("dispatch: page movement sizes by the measured panel", async () => {
+  const view = await openedView();
+  assert.equal(view.pageRows(), 20, "before the first measurement: twenty rows stand in");
+  view.size = { height: 60 + 28 * 21 };
+  assert.equal(view.pageRows(), 28, "one page of the rows that fit");
+});
+
+test("dispatch: submitting an emptied editor removes the comment", async () => {
+  const view = await openedView();
+  view.s.pane = "diff";
+  view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  view.editState.set_value("note");
+  view.editState.handlers.submit({}, cx);
+  assert.equal(view.s.annotations.size, 1);
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  assert.equal(view.editState.value(), "note", "the editor opens prefilled");
+  view.editState.set_value("");
+  view.editState.handlers.submit({}, cx);
+  assert.equal(view.s.annotations.size, 0, "an emptied editor means remove");
+});
+
+test("dispatch: the left arrow answers the diff too", async () => {
+  const view = await openedView();
+  view.s.pane = "tree";
+  view.key({ keystroke: "left", modifiers: {} }, cx);
+  assert.equal(view.s.pane, "diff");
 });

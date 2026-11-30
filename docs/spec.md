@@ -11,7 +11,7 @@ Revue lets a person review the git changes an agent made in the current Herdr ta
 - Settings: `filter` ∈ {`unstaged`, `staged`, `all`}, default `unstaged`. The modes also answer to `1`, `2`, `3`; the unreviewed filter to `F` — Revue's additions to the keymap. Described once in `mod.schema.json`, defaults in `DEFAULT_SETTINGS`, kept in step by a test.
 - The diff and file contents are a snapshot taken at open; `R` re-reads them; nothing refreshes live.
 - The keymap is Revue's own: the bindings in `core/keys.js` and the scenarios below; navigation is arrows-only (no vim letter motions), and the exclusions in Out of Scope stay unbound.
-- Annotations are single-line text; the marker is the mod's comment icon; annotating an already annotated line replaces the previous annotation.
+- Annotations are single-line text; the marker is the mod's comment icon; annotating an already annotated line replaces the previous annotation, and submitting an emptied editor removes it.
 - Context in the delivered message: exactly the annotated line(s), taken from the snapshot — no surrounding lines.
 - Message entries: files in alphabetical order, annotations ascending by line; headers `## path:LINE (TYPE)`, `## path:LINE-END (TYPE)`, `## path (file-level)`; TYPE is `+` or `-`, and a context line omits the type parentheses entirely (`## path:LINE`).
 - Delivery: one message to the first agent of the source tab, only when annotations exist.
@@ -102,7 +102,7 @@ The system SHALL show a hierarchical directory tree with collapsible folders ins
 
 ### Diff view
 
-The system SHALL render the selected file with full-file context and syntax highlighting for every file type (known language families use their keywords and comment styles, anything else a generic lexer), the line type (`+`, `-`, context) carried by a background tint, with two narrow line-number gutters (old and new, blank on the side a line does not exist); the gutter of a changed side carries a stronger tint and coloured numbers, the other stays dim. A cursor line and the comment icon mark annotated lines. Code uses the person's terminal font and size, rows at 1.5x the code size and gutters at 2.8x. Each column carries a sub-header: the left holds the filter switcher, the right the file's icon and name plus the Wrap switcher. No `+`/`-` glyphs and no `@@` hunk headers are drawn. Rows give hover feedback; horizontal scroll stops at the longest line. A comment reads only on the side it names: a `+` note on new line N does not also appear after old line N. Inserting or removing a comment row keeps the cursor on the line it named.
+The system SHALL render the selected file with full-file context and syntax highlighting for every file type (known language families use their keywords and comment styles, anything else a generic lexer), the line type (`+`, `-`, context) carried by a background tint, with two narrow line-number gutters (old and new, blank on the side a line does not exist); the gutter of a changed side carries a stronger tint and coloured numbers, the other stays dim. A cursor line and the comment icon mark annotated lines. Code uses the person's terminal font and size, rows at 1.5x the code size and gutters at 2.8x. Each column carries a sub-header: the left holds the filter switcher, the right the file's icon and name plus the Wrap switcher. No `+`/`-` glyphs and no `@@` hunk headers are drawn. Rows give hover feedback; horizontal scroll stops at the longest line, and either direction moves the cursor into the diff pane. The wrap column subtracts exactly the lanes and gaps the row renders — with or without line numbers — so a wrapped row is sized for what it draws and its last line is never clipped. A comment reads only on the side it names: a `+` note on new line N does not also appear after old line N. Inserting or removing a comment row keeps the cursor on the line it named.
 
 #### Inline comments
 
@@ -129,6 +129,8 @@ The system SHALL attach a single-line annotation to any diff line — added, del
 - **WHEN** the user presses `a` or `Enter` on a diff line and submits text
 - **THEN** the annotation is stored for that file and line, and the comment icon appears on the line
 - **AND** the editor row sits directly under the commented line; `Esc` cancels the edit without storing and never closes the review
+- **AND** reopening the editor on an annotated line starts prefilled; submitting it emptied deletes the annotation
+- **AND** a file switch — a tree click, a filter mode change, or toggling untracked — cancels an open editor instead of stranding it off-screen
 
 #### Hunk-range expansion
 
@@ -152,6 +154,7 @@ The system SHALL list, navigate, and delete annotations.
 
 - **WHEN** the user presses `@`
 - **THEN** a popup lists every annotation; `↑`/`↓` chooses one and `Enter` jumps to it; a click jumps to the clicked annotation directly
+- **AND** the jumped line is revealed in the diff, and the keyboard returns to the review
 - **AND** the list scrolls inside the popup when it outgrows it
 
 #### Next and previous annotation
@@ -183,7 +186,7 @@ The system SHALL let the user mark a file reviewed with `Space`; a reviewed file
 - **WHEN** the user presses `Space` on a file
 - **THEN** the file's name toggles between normal and dimmed-struck-through
 - **AND** while the unreviewed filter is on, marking a file removes it from the tree at once
-- **AND** with the diff pane active, `Space` also advances to the next visible file — even when the mark just hid the current one — and the tree highlight follows it
+- **AND** with the diff pane active, `Space` also advances to the next visible file — even when the mark just hid the current one — and the tree highlight follows it, the new file revealed from its top
 
 ### Info
 
@@ -208,13 +211,14 @@ The system SHALL re-read the diff snapshot on `R`, keeping annotations and revie
 
 - **WHEN** a snapshot read fails (git missing, a remote machine unreachable, the diff over Herdr's 8 MiB output limit)
 - **THEN** the previous data stays, and an error panel names the failure with Retry (`Enter`) and Close (`q`, asking first when annotations exist)
+- **AND** the error panel owns the keyboard and still answers the mode keys (`1`/`2`/`3`) and `u`: an oversized diff is narrowed without leaving the panel
 - **AND** when an annotated file left the snapshot, a warning names the files: their annotations are kept but can no longer quote lines
 - **AND** a file that cannot be read (missing, or over Herdr's 1 MiB read limit) stays in the tree with a placeholder row instead of silent empty content, and a warning names the count
 
 #### Empty mode
 
 - **WHEN** the current mode holds no files at all
-- **THEN** the diff says "No changes in this mode" and hints at `2` (staged), `3` (all files) and `R` (reload); the tree says "No files"
+- **THEN** the diff says "No changes in this mode" and hints at `2` (staged), `3` (all files) and `R` (reload); the tree says "No files" and hints at `1`/`2`/`3` (modes) and `F` (unreviewed)
 
 ### Hiding reviewed files
 
@@ -227,7 +231,7 @@ The system SHALL hide reviewed files from the tree while the unreviewed filter i
 
 ### Key hints
 
-The system SHALL draw every displayed key or combination as a keycap (raised, bordered, 18px), and the footer's actionable keycaps SHALL run their action on click. The footer is dynamic: while editing it shows Enter/Esc, otherwise q/Q/R, ctrl-p (pane) plus what Space does in the active pane (mark reviewed, or reviewed + next file in the diff). Switcher buttons carry no keycap in their label; their key shows in a hover tooltip.
+The system SHALL draw every displayed key or combination as a keycap (raised, bordered, 18px), and the footer's actionable keycaps SHALL run their action on click. The footer is dynamic: while editing it shows Enter/Esc, otherwise q/Q/R, ctrl-p (pane), a (comment) plus what Space does in the active pane (mark reviewed, or reviewed + next file in the diff). Switcher buttons carry no keycap in their label; their key shows in a hover tooltip.
 
 #### Footer keys
 - **WHEN** the user clicks the `q` keycap in the footer
@@ -248,6 +252,7 @@ The system SHALL close the review through `q` or `Q`, or the error panel's Close
 - **THEN** the popup closes (a confirmation is cancelled, nothing is discarded or reloaded)
 - **AND** with the inline editor open, `Esc` cancels only the edit
 - **AND** at top level `Esc` is inert: the review stays open, so Herdr's native dismissal can never drop the annotations
+- **AND** while one of the mod's popups or the error panel is on screen, no key reaches Herdr at all: a `q` over a popup never dismisses the overlay
 
 #### Click beside the review
 
@@ -276,7 +281,7 @@ The system SHALL deliver all annotations to the source tab's first agent on `q` 
 
 ### Discard quit
 
-The system SHALL discard all annotations on `Q` after a confirmation ("Discard N comment(s)?"), closing without sending anything.
+The system SHALL discard all annotations on `Q` after a confirmation ("Discard N comment(s)?"), closing without sending anything. With no annotations there is nothing to confirm: `Q` closes silently, as `q` does.
 
 #### Discard with confirmation
 

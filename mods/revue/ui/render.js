@@ -5,7 +5,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, h_resizable, resizable_panel, Scrollbar } from "gpui-base";
 import { syntaxColors } from "../core/syntax.js";
-import { CHAR_W, wrapChars, rowHeightFor } from "../core/layout.js";
+import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor } from "../core/layout.js";
 import {
   TREE_ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
   row, badge, segment, segmentIcon, keycap, popupPanel, scrim, popupTitle, hint, commentIcon, button,
@@ -86,7 +86,9 @@ function treePane(s, t, h, hooks, icons) {
           )
           .child(Scrollbar.vertical("revue-tree").absolute().inset_0()))
         .when(s.rows.length === 0, (el) => el.child(
-          div().flex_1().flex().items_center().justify_center().text_color(t.muted).child("No files"),
+          v_flex().flex_1().items_center().justify_center().gap(4)
+            .child(div().text_color(t.muted).child("No files"))
+            .child(hint("1 unstaged · 2 staged · 3 all · F unreviewed")),
         )),
     );
 }
@@ -143,7 +145,7 @@ function diffPane(s, t, h, hooks, icons, editing, editEl, diffW, editScroll) {
   const cs = codeSize();
   // The wrap column comes from the pane's measured width, so a dragged
   // divider or a hidden tree changes it; the fallback covers the first frame.
-  const chars = wrapChars(Math.max(200, diffW ?? 900), cs);
+  const chars = wrapChars(Math.max(200, diffW ?? 900), cs, s.view.lineNumbers);
   // One virtual list in both modes: without wrap every row is the same
   // height and one number crosses the boundary; wrapped rows carry a cached
   // per-row array (the view owns the cache).
@@ -211,20 +213,20 @@ function codeCell(s, t, side, old) {
   const base = side.type === "+" ? t.ansi2 : side.type === "-" ? t.ansi1 : t.foreground;
   const runs = side.runs ?? [{ text: side.text, kind: null }];
   const annotated = s.selected && s.annotations.get(s.selected, old ? side.oldLine : side.newLine, side.type);
-  return h_flex().flex_1().min_w(0).h_full().gap(8).items_center()
+  return h_flex().flex_1().min_w(0).h_full().gap(CELL_GAP).items_center()
     .when(s.view.wrap, (el) => el.items_start())
     .when(!old && side.type === "+", (el) => el.bg(diffTint(t.ansi2)))
     .when(old && side.type === "-", (el) => el.bg(diffTint(t.ansi1)))
     .when(s.view.lineNumbers, (el) => el
-      .child(div().w(cs * 2.8).flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
+      .child(div().w(cs * GUTTER_W).flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
         .text_color(side.type === "-" ? tint(t.ansi1, "cc") : t.dim)
         .when(side.type === "-", (e) => e.bg(tint(t.ansi1, "30")))
         .child(side.oldLine == null ? "" : String(side.oldLine)))
-      .child(div().w(cs * 2.8).flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
+      .child(div().w(cs * GUTTER_W).flex_none().text_right().pr(6).line_height(`${rowHeight()}px`)
         .text_color(side.type === "+" ? tint(t.ansi2, "cc") : t.dim)
         .when(side.type === "+", (e) => e.bg(tint(t.ansi2, "30")))
         .child(side.newLine == null ? "" : String(side.newLine))))
-    .child(div().w(cs).flex_none().child(annotated ? commentIcon(12).text_color(t.accent) : ""))
+    .child(div().w(cs * LANE_W).flex_none().child(annotated ? commentIcon(12).text_color(t.accent) : ""))
     .child(
       s.view.wrap
         ? div().flex_1().min_w(0).child(
@@ -250,27 +252,30 @@ function codeCell(s, t, side, old) {
 }
 
 function diffRow(s, t, r, index, chars, editing) {
+  // ElementId from the row's stable key, not its index: inserting a comment
+  // row must not rename every row below it (kit/core identity rules).
+  const rid = `r-${s.rowKey(r)}`;
   if (r.kind === "folded") {
-    return h_flex().id(`r${index}`).h(rowHeight()).px(12).items_center()
+    return h_flex().id(rid).h(rowHeight()).px(12).items_center()
       .hover((el) => el.bg(t.hover))
       .child(div().text_size(SMALL).text_color(t.dim).child(`⋯ ${r.count} lines`));
   }
   if (r.kind === "comment") {
     const cs = codeSize();
-    return h_flex().id(`r${index}`).h(rowHeight()).pl(cs * 5.6 + 16 + cs + 8).pr(8).gap(6).items_center()
+    return h_flex().id(rid).h(rowHeight()).pl(textStart(cs, s.view.lineNumbers)).pr(8).gap(6).items_center()
       .child(commentIcon(12).text_color(t.accent))
       .when(r.file, (el) => el.child(badge("file", t.accent)))
       .child(div().flex_1().min_w(0).truncate().text_size(SMALL).text_color(t.muted).child(r.text));
   }
   if (r.kind === "unreadable") {
-    return h_flex().id("r-unreadable").h(rowHeight()).px(12).items_center()
+    return h_flex().id(rid).h(rowHeight()).px(12).items_center()
       .child(div().text_size(SMALL).text_color(t.muted)
         .child("Could not read this file — it may be larger than Herdr's 1 MiB read limit"));
   }
   const cursor = index === s.diffCursor && s.pane === "diff";
   const editTarget = editing && editing.target.file === s.selected && r.kind === "line"
     && (r.type === "-" ? r.oldLine : r.newLine) === editing.target.line;
-  return h_flex().id(`r${index}`).h(rowHeightFor(s.view.wrap, r.kind, r.text, chars, rowHeight())).items_center().overflow_hidden()
+  return h_flex().id(rid).h(rowHeightFor(s.view.wrap, r.kind, r.text, chars, rowHeight())).items_center().overflow_hidden()
     .when(cursor, (el) => el.bg(t.selected))
     .when(editTarget, (el) => el.bg(diffTint(t.accent)))
     .when(!cursor && !editTarget, (el) => el.hover((e) => e.bg(t.hover)))
@@ -285,7 +290,7 @@ export function statusBar(s, t, hooks, editing, sending) {
   const items = editing
     ? [["Enter", "save", null], ["Esc", "cancel", null]]
     : [["q", "send", "quit"], ["Q", "discard", "discard_quit"], ["R", "reload", "reload"],
-      ["ctrl-p", "pane", "toggle_pane"],
+      ["ctrl-p", "pane", "toggle_pane"], ["a", "comment", "annotate_line"],
       ["Space", s.pane === "diff" ? "reviewed + next" : "mark reviewed", "mark_reviewed"]];
   return h_flex().h(24).flex_none().px(10).gap(11).items_center().border_t(1).border_color(t.border)
     .children(items.map(([key, label, action]) =>
