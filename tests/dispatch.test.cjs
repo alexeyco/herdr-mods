@@ -317,6 +317,22 @@ test("dispatch: the review takes the keyboard only after the first layout", asyn
   assert.ok(view.handle.is_focused(), "the post-layout timer takes the keyboard");
 });
 
+test("dispatch: the editor sits under the green side, not the red with the same number", async () => {
+  execImpl = (cmd, args) => {
+    const a = args ?? [];
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    return { code: 0, stdout: "diff --git a/a.js b/a.js\n@@ -268,1 +268,1 @@\n-old\n+new\n", stderr: "" };
+  };
+  const view = await openedView();
+  execImpl = null;
+  view.s.pane = "diff";
+  view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
+  view.key({ keystroke: "a", modifiers: {} }, cx);
+  assert.equal(view.editing.target.type, "+");
+  assert.equal(view.editWindowRow(), 2, "editor after the green row (index 1), not the red (index 0)");
+});
+
 test("dispatch: wrap renders every row without throwing", async () => {
   const view = await openedView();
   view.s.view.wrap = true;

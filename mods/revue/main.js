@@ -408,6 +408,7 @@ export default class Revue extends View {
     if (this.editing?.target.line === 0) return 0;
     const at = this.s.diffRows.findIndex((r) => this.s.rowLine(r)
       && (this.s.rowLine(r).type === "-" ? this.s.rowLine(r).oldLine : this.s.rowLine(r).newLine) === this.editing?.target.line
+      && (this.s.rowLine(r).type === this.editing?.target.type || this.editing?.target.type === " ")
       && this.editing?.target.file === this.s.selected);
     if (at === -1) return 0;
     return at - Math.max(0, at - 20) + 1;

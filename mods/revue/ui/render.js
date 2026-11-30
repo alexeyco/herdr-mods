@@ -182,7 +182,8 @@ function editWindow(s, t, h, hooks, editing, editEl, chars, editScroll) {
   const at = s.diffRows.findIndex((r) => {
     const l = s.rowLine(r);
     return l && editing.target.file === s.selected
-      && (l.type === "-" ? l.oldLine : l.newLine) === editing.target.line;
+      && (l.type === "-" ? l.oldLine : l.newLine) === editing.target.line
+      && (l.type === editing.target.type || editing.target.type === " ");
   });
   const from = Math.max(0, at - 20);
   const to = Math.min(s.diffRows.length, at + 40);
@@ -276,7 +277,8 @@ function diffRow(s, t, r, index, chars, editing) {
   }
   const cursor = index === s.diffCursor && s.pane === "diff";
   const editTarget = editing && editing.target.file === s.selected && r.kind === "line"
-    && (r.type === "-" ? r.oldLine : r.newLine) === editing.target.line;
+    && (r.type === "-" ? r.oldLine : r.newLine) === editing.target.line
+    && (r.type === editing.target.type || editing.target.type === " ");
   return h_flex().id(rid).h(rowHeightFor(s.view.wrap, r.kind, r.text, chars, rowHeight())).items_center().overflow_hidden()
     .when(cursor, (el) => el.bg(t.selected))
     .when(editTarget, (el) => el.bg(diffTint(t.accent)))
