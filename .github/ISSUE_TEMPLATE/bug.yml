@@ -20,9 +20,9 @@ body:
   - type: input
     id: versions
     attributes:
-      label: Versions
-      description: Herdr's version (Herdr → About, or `herdr-app --version`), and the mod's, from `version` in its installed `mod.json`.
-      placeholder: Herdr 0.1.16, Revue 0.1.0
+      label: Mod and versions
+      description: The mod's name and version (`version` in its installed `mod.json`), and Herdr's version (Herdr → About, or `herdr-app --version`).
+      placeholder: Revue 0.1.0, Herdr 0.1.16
     validations:
       required: true
   - type: textarea
