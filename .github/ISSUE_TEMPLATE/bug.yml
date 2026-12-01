@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. A vulnerability goes through [SECURITY.md](https://github.com/alexeyco/revue/blob/master/SECURITY.md), not here.
+        Thanks for reporting. A vulnerability goes through [SECURITY.md](https://github.com/alexeyco/herdr-mods/blob/master/SECURITY.md), not here.
   - type: dropdown
     id: platform
     attributes:
@@ -56,5 +56,5 @@ body:
       options:
         - label: I searched the open and closed issues, and this isn't one of them
           required: true
-        - label: I checked this myself. If an AI tool helped, I've confirmed what it found and edited what it wrote ([AI tools](https://github.com/alexeyco/revue/blob/master/CODE_OF_CONDUCT.md#ai-tools))
+        - label: I checked this myself. If an AI tool helped, I've confirmed what it found and edited what it wrote ([AI tools](https://github.com/alexeyco/herdr-mods/blob/master/CODE_OF_CONDUCT.md#ai-tools))
           required: true

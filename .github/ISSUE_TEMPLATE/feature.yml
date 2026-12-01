@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Herdr is a place to direct agents, not an editor. The best ideas help someone see what needs attention, hand it to an agent, check the result, or merge it. See [What belongs here](https://github.com/alexeyco/revue/blob/master/CONTRIBUTING.md#what-belongs-here).
+        Herdr is a place to direct agents, not an editor. The best ideas help someone see what needs attention, hand it to an agent, check the result, or merge it. See [What belongs here](https://github.com/alexeyco/herdr-mods/blob/master/CONTRIBUTING.md#what-belongs-here).
 
         Like an idea that's already here? Give it a 👍 instead of opening a new one.
   - type: textarea
@@ -35,5 +35,5 @@ body:
       options:
         - label: I searched the open and closed issues, and this isn't one of them
           required: true
-        - label: I checked this myself. If an AI tool helped, I've confirmed what it found and edited what it wrote ([AI tools](https://github.com/alexeyco/revue/blob/master/CODE_OF_CONDUCT.md#ai-tools))
+        - label: I checked this myself. If an AI tool helped, I've confirmed what it found and edited what it wrote ([AI tools](https://github.com/alexeyco/herdr-mods/blob/master/CODE_OF_CONDUCT.md#ai-tools))
           required: true

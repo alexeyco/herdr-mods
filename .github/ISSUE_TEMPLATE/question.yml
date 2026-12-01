@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        The [README](https://github.com/alexeyco/revue/blob/master/README.md) covers installing, settings and updating. If it doesn't answer your question, ask here.
+        The [README](https://github.com/alexeyco/herdr-mods/blob/master/revue/README.md) covers installing, settings and updating. If it doesn't answer your question, ask here.
   - type: textarea
     id: question
     attributes:

@@ -4,5 +4,5 @@ contact_links:
     url: https://herdr.dev/
     about: The desktop app this mod runs on.
   - name: Report a vulnerability
-    url: https://github.com/alexeyco/revue/security/advisories/new
+    url: https://github.com/alexeyco/herdr-mods/security/advisories/new
     about: Privately, never in a public issue. See SECURITY.md.

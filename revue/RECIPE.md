@@ -5,7 +5,7 @@ A review of the changes an agent made, for a person directing agents who wants t
 ## Install
 
 1. Copy `mods/revue/` to `~/.config/herdr-app/mods/revue/`. Never overwrite an existing mod: if the name is taken, stop and ask.
-2. Merge this repo's `keys.json` into `~/.config/herdr-app/keys.json`: under `global`, set `"cmd-shift-r"` to the object `{"command": "tab.new", "args": {"mod": "revue", "name": "Revue"}}` (keys.json takes named args as objects, and reloads live); add the `mod:revue` section with `"tab": "revue.pane"`. Ask before replacing a key the person already uses; **Cmd+Shift+R** is unbound in a default Herdr. An older install may carry the plain string `"cmd-shift-r": "mod.open:revue"`: the overlay is gone, replace that line with the object.
+2. Merge this folder's `keys.json` into `~/.config/herdr-app/keys.json`: under `global`, set `"cmd-shift-r"` to the object `{"command": "tab.new", "args": {"mod": "revue", "name": "Revue"}}` (keys.json takes named args as objects, and reloads live); add the `mod:revue` section with `"tab": "revue.pane"`. Ask before replacing a key the person already uses; **Cmd+Shift+R** is unbound in a default Herdr. An older install may carry the plain string `"cmd-shift-r": "mod.open:revue"`: the overlay is gone, replace that line with the object.
 3. Run `herdr-app check ~/.config/herdr-app/mods/revue` and fix anything it reports.
 4. Tell the person: **Cmd+Shift+R** (or the palette entry "Revue: review in a tab") opens the review of the tab they call it from; closing the review tab sends the annotations to that tab's agent; the tab never closes on its own.
 

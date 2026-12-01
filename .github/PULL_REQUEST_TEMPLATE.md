@@ -35,8 +35,8 @@ Closes #
 
 ## Checklist
 
-- [ ] `node --test tests/*.test.cjs` passes
-- [ ] `herdr-app check mods/revue` passes
+- [ ] `node --test revue/tests/*.test.cjs` passes
+- [ ] `herdr-app check revue/mods/revue` passes
 - [ ] The README, RECIPE and schema match the change
-- [ ] A line for this change is in CHANGELOG.md under "Unreleased"
+- [ ] A line for this change is in the mod's CHANGELOG.md under the version being prepared
 - [ ] I read my own diff top to bottom

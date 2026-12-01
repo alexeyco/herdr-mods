@@ -342,17 +342,8 @@ The system SHALL apply `filter` from the installed `mod.json` at open; Herdr rel
 
 ## Out of Scope
 
-- A second surface: the review is its tab only; no overlay, no dialog, no docked layout block.
-- File picker (`P`): the tree, `n`/`p` and the annotation list cover navigation.
-- Help popup (`?`): the footer and the popup hints teach the keys in context.
-- File stepping (`n`/`N`/`p`): tree navigation, annotation jumps and the filters cover moving between files.
 - Ref comparison (`base..against`) and a combined staged+unstaged mode.
-- Editor integration (`e`, `Ctrl+E`) and multi-line annotations.
-- Search (`/`, match navigation); `n`/`N` navigate files only.
-- Blame (`B`), word-diff (`W`), themes (`T`), vim-motion preset, and the vim letter motions (`j/k/h/l/J/K`, Ctrl+d/u): arrows only.
-- Flush without quit (`O`) and review history saving.
 - A send or discard key (`q`/`Q`): closing the tab delivers; notes are removed per line (`d`, an emptied editor).
-- `include`/`exclude`/`only` filters.
 - Side-by-side (split) diff: unified with full context is the only view in v1.
 - stdin input, file compare, annotations round-trip, `--description`.
 - hg and jj repositories.
