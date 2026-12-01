@@ -43,15 +43,18 @@ function checked(r, what) {
   return r.stdout;
 }
 
-// The repository root for a folder, or null outside a repository.
+// The repository root for a folder, or null outside a repository. A git
+// that cannot run (missing, an unreachable machine) is a different failure:
+// name it instead of calling the folder "not a repository".
 export async function resolveRoot(folder, on) {
   if (!folder) return null;
+  let r;
   try {
-    const r = await git(["rev-parse", "--show-toplevel"], folder, on);
-    return r.code === 0 ? r.stdout.trim() : null;
-  } catch {
-    return null;
+    r = await git(["rev-parse", "--show-toplevel"], folder, on);
+  } catch (e) {
+    throw new Error(`Git could not run: ${e.message}`);
   }
+  return r.code === 0 ? r.stdout.trim() : null;
 }
 
 export async function currentBranch(root, on) {

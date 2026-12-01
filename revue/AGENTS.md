@@ -11,14 +11,15 @@ mods/revue/
   main.js            the View: focus, scrolls, modals, pane lifecycle; glue only
   core/session.js    the review session: all state and operations, no Herdr
   core/diff.js       unified-diff parsing and full-file contents
-  core/layout.js     pure diff-column math: wrap chars, row heights
+  core/layout.js     pure diff-column math: wrap chars, row heights, the edit window
   core/tree.js       the hierarchical file tree
   core/annotations.js  the annotation store and the delivered message format
   core/keys.js       the review keymap
   core/settings.js   defaults, enums and the merge
+  core/source.js     the launch policy: agent picking and source fallback, pure
   core/syntax.js     the mod's own line lexer for syntax runs
   core/file-icons.js the icon-pack picking rules, pure
-  adapters/herdr.js  the gateway: snapshots, contents, delivery, launch reads
+  adapters/herdr.js  the gateway: snapshots, contents, the draft store, send, launch reads
   adapters/git.js    the read-only git runner
   adapters/file-icons.js  the icon-pack table loader and watcher
   ui/render.js       every element, as functions of session and theme

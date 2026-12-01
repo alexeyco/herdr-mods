@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, h_resizable, resizable_panel, Scrollbar } from "gpui-base";
 import { syntaxColors } from "../core/syntax.js";
 import { wrapRuns } from "../core/diff.js";
-import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, EDITOR_ROW_H, textStart, wrapChars, rowHeightFor, shortPath } from "../core/layout.js";
+import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, EDITOR_ROW_H, textStart, wrapChars, editWindowRange, shortPath } from "../core/layout.js";
 import {
   TREE_ROW_H, ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
   row, badge, segment, segmentIcon, keycap, popupPanel, scrim, popupTitle, hint, commentIcon, button,
@@ -139,9 +139,12 @@ function diffPane(s, t, h, hooks, icons, editing, editEl, diffW, editScroll) {
   const chars = wrapChars(Math.max(200, diffW ?? 900), cs, s.view.lineNumbers);
   // One virtual list in both modes: without wrap every row is the same
   // height and one number crosses the boundary; wrapped rows carry a cached
-  // per-row array (the view owns the cache).
-  const listEl = v_virtual_list("revue-diff", count, hooks.diffHeights(s, chars), (i) => s.rowKey(s.diffRows[i]),
-    (range) => s.diffRows.slice(range.start, range.end).map((r, k) => diffRow(s, t, r, range.start + k, chars, editing)))
+  // per-row array (the view owns the cache). The row draws at the height the
+  // list measured — no second wrap pass per render.
+  const heights = hooks.diffHeights(s, chars);
+  const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
+  const listEl = v_virtual_list("revue-diff", count, heights, (i) => s.rowKey(s.diffRows[i]),
+    (range) => s.diffRows.slice(range.start, range.end).map((r, k) => diffRow(s, t, r, range.start + k, chars, editing, hAt(range.start + k))))
     .track_scroll(hooks.diffScroll);
   const emptyTitle = s.selected ? "No changes in this file"
     : s.order.length ? "Select a file in the tree" : "No changes in this mode";
@@ -178,14 +181,14 @@ function editWindow(s, t, h, hooks, editing, editEl, chars, editScroll) {
   const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
   const off = hooks.diffScroll.offset().y;
   const vp = hooks.diffScroll.viewport_size().height;
-  const { from, to, at } = s.editWindowRange(editing.target, off, vp, heights, rowHeight());
+  const { from, to, at } = editWindowRange(s.diffRows, editing.target, s.selected, off, vp, heights, rowHeight());
   let acc = 0;
   for (let i = 0; i < from; i++) acc += hAt(i);
   const rows = [];
   if (at === -1 || at < from) rows.push(editRow(t, editing, editEl));
   for (let i = from; i < to; i++) {
     const key = s.rowKey(s.diffRows[i]);
-    rows.push(div().id(`w-${key}`).child(diffRow(s, t, s.diffRows[i], i, chars, editing))
+    rows.push(div().id(`w-${key}`).child(diffRow(s, t, s.diffRows[i], i, chars, editing, hAt(i)))
       .on_click((_e, cx) => hooks.onDiffClick(key, cx)));
     if (i === at) rows.push(editRow(t, editing, editEl));
   }
@@ -251,7 +254,7 @@ function codeCell(s, t, side, old, chars) {
     );
 }
 
-function diffRow(s, t, r, index, chars, editing) {
+function diffRow(s, t, r, index, chars, editing, rowH) {
   // ElementId from the row's stable key, not its index: inserting a comment
   // row must not rename every row below it (kit/core identity rules).
   const rid = `r-${s.rowKey(r)}`;
@@ -280,7 +283,7 @@ function diffRow(s, t, r, index, chars, editing) {
   const editTarget = editing && editing.target.file === s.selected && r.kind === "line"
     && (r.type === "-" ? r.oldLine : r.newLine) === editing.target.line
     && (r.type === editing.target.type || editing.target.type === " ");
-  return h_flex().id(rid).h(rowHeightFor(s.view.wrap, r.kind, r.text, chars, rowHeight())).items_center().overflow_hidden()
+  return h_flex().id(rid).h(rowH).items_center().overflow_hidden()
     .when(cursor, (el) => el.bg(t.selected))
     .when(editTarget, (el) => el.bg(diffTint(t.accent)))
     .when(!cursor && !editTarget, (el) => el.hover((e) => e.bg(t.hover)))

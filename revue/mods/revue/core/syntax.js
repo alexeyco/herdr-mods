@@ -218,8 +218,7 @@ export function tokenizeLine(line, language, state = null) {
       let j = i;
       while (j < line.length && isWord(line[j])) j++;
       const word = line.slice(i, j);
-      const rest = line.slice(j);
-      if (KEY_LANGS.has(lang) && atLineStart && /^\s*[:=]/.test(rest)) {
+      if (KEY_LANGS.has(lang) && atLineStart && /^\s*[:=]/.test(line.slice(j))) {
         flush();
         push(word, "key");
       } else if (KEYWORDS[lang]?.has(word) || KEYWORDS[lang]?.has(word.toLowerCase())) {

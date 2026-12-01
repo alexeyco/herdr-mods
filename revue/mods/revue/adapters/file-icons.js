@@ -1,11 +1,13 @@
 // adapters/file-icons.js: keeps the view's icon-pack table current. Reads
 // the table once, then again whenever the pack's folder changes; while
 // the folder is absent, polls gently so installing it needs no restart.
+// The cache belongs to this follower, not the module: each copy of the mod
+// keeps its own, and the table reaches the view through a callback the
+// view owns — the adapter never writes view fields.
 import { appHome, readTextFile, watchFolder } from "herdr";
 import { PACK } from "../core/file-icons.js";
 
 const POLL_MS = 10000;
-let table = null;
 
 async function readTable() {
   try {
@@ -17,19 +19,16 @@ async function readTable() {
   }
 }
 
-export async function loadFileIcons(reread = false) {
-  if (!table || reread) table = await readTable();
-  return table;
-}
-
 // A reread gives a new object, so the view can tell by identity alone
 // whether it needs to redraw.
-export function followFileIcons(view, cx) {
-  view.fileIcons ??= null;
+export function followFileIcons(cx, onChange) {
+  let table = null;
+  let delivered = null;
   const show = async (cx, reread) => {
-    const next = await loadFileIcons(reread);
-    if (next === view.fileIcons) return;
-    view.fileIcons = next;
+    if (!table || reread) table = await readTable();
+    if (table === delivered) return;
+    delivered = table;
+    onChange(table);
     cx.notify();
   };
   cx.spawn(async (cx) => {

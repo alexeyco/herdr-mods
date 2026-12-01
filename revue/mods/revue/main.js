@@ -6,10 +6,10 @@ import { v_flex, InputState, Input, VirtualListScrollHandle, ScrollHandle } from
 import { theme, checking, nextCommand } from "herdr";
 import { ReviewSession } from "./core/session.js";
 import { DEFAULT_SETTINGS } from "./core/settings.js";
+import { chooseSource } from "./core/source.js";
 import { resolveBinding } from "./core/keys.js";
-import { wrappedLines } from "./core/diff.js";
-import { wrapChars } from "./core/layout.js";
-import { createGateway, loadSettings, resolveSource, loadDraft, saveDraft, clearDraft, paneKey, loadSource, saveSource, agentChoices, sourceForChoice, renameOwnPane } from "./adapters/herdr.js";
+import { wrapChars, rowHeightFor, editWindowRange } from "./core/layout.js";
+import { createGateway, loadSettings, resolveSource, loadDraft, paneKey, loadSource, saveSource, agentChoices, sourceForChoice, renameOwnPane, notifyWarn, notifyError } from "./adapters/herdr.js";
 import { followFileIcons } from "./adapters/file-icons.js";
 import * as ui from "./ui/render.js";
 import { RADIUS, codeSize, rowHeight } from "./ui/kit.js";
@@ -25,7 +25,7 @@ export default class Revue extends View {
       if (this.editing) this.s.annotate(this.editing.target, this.editState.value().trim());
       this.cancelEdit();
       this.revealDiffCursor();
-      this.syncDraft();
+      this.s.syncDraft();
       cx.notify();
     });
     this.size = null;
@@ -38,7 +38,7 @@ export default class Revue extends View {
     this.listScroll = VirtualListScrollHandle.new();
     this.agentsScroll = VirtualListScrollHandle.new();
     if (checking()) {
-      this.s.loading = false;
+      this.s.skipLoading();
       return;
     }
     cx.spawn(async (cx) => {
@@ -51,12 +51,17 @@ export default class Revue extends View {
     // tree and diff there, because the window's own traversal eats the key.
     cx.spawn(async (cx) => {
       for (;;) {
-        const c = await nextCommand();
+        let c;
+        try {
+          c = await nextCommand();
+        } catch {
+          return; // the channel closed (teardown): leave quietly, no unhandled rejection
+        }
         this.command(c);
         cx.notify();
       }
     });
-    followFileIcons(this, cx);
+    followFileIcons(cx, (icons) => { this.fileIcons = icons; });
   }
 
   command(command) {
@@ -73,31 +78,33 @@ export default class Revue extends View {
   }
 
   async start(cx) {
-    const { settings, problems } = await loadSettings("revue", DEFAULT_SETTINGS);
-    if (problems.length) this.g.warn(problems.join("; "), "Revue settings");
-    this.initialFilter = settings.filter;
-    const draft = loadDraft();
-    const remembered = loadSource();
-    const { source, error } = await resolveSource();
-    // A tab-born copy sees its own tab in focus, which has no agent: fall
-    // back to the draft's source, then to the last bound source (kept apart
-    // from the draft so closing a pass never forgets the tab).
-    let chosen = null;
-    if (!error) chosen = source;
-    else if (draft?.source && this.g.agentAlive(draft.source)) chosen = draft.source;
-    else if (remembered && this.g.agentAlive(remembered)) chosen = remembered;
-    if (chosen) {
-      if (draft?.source?.tab === chosen.tab) this.s.restore(draft.state);
-      await this.s.open(chosen, settings.filter);
-      this.warnSnapshot();
-      saveSource(chosen);
-      renameOwnPane();
-      this.syncDraft();
-    } else {
-      // Nothing to bind: offer the agents rather than a Retry that cannot
-      // resolve a source from inside the review's own tab.
-      this.s.loading = false;
-      this.modal = { kind: "agents", cursor: 0, choices: agentChoices() };
+    try {
+      const { settings, problems } = await loadSettings("revue", DEFAULT_SETTINGS);
+      if (problems.length) notifyWarn(problems.join("; "), "Revue settings");
+      this.initialFilter = settings.filter;
+      const draft = loadDraft();
+      const remembered = loadSource();
+      const { source, error } = await resolveSource();
+      // A tab-born copy sees its own tab in focus, which has no agent: the
+      // policy falls back to the draft's source, then to the last bound source
+      // (kept apart from the draft so closing a pass never forgets the tab).
+      const chosen = chooseSource({ resolved: error ? null : source, draft, remembered }, (s) => this.g.agentAlive(s));
+      if (chosen) {
+        await this.s.open(chosen, settings.filter, draft);
+        this.warnSnapshot();
+        saveSource(chosen);
+        renameOwnPane();
+        this.s.syncDraft();
+      } else {
+        // Nothing to bind: offer the agents rather than a Retry that cannot
+        // resolve a source from inside the review's own tab.
+        this.s.skipLoading();
+        this.modal = { kind: "agents", cursor: 0, choices: agentChoices() };
+      }
+    } catch (e) {
+      // A failed open names itself on the error panel, never a dead Loading.
+      this.modal = null;
+      this.s.fail(e.message);
     }
     // Focus after the first layout: a handle no element tracks yet ignores
     // focus(), and the review would never hear a key (q, Tab, all of them).
@@ -110,21 +117,25 @@ export default class Revue extends View {
   // Bind a picked agent and open its repository; remember the binding so
   // the next open resolves without focus on the calling tab.
   async bindSource(choice, cx) {
-    const { source, error } = await sourceForChoice(choice);
-    if (error) {
-      this.g.error(error);
-      return;
+    try {
+      const { source, error } = await sourceForChoice(choice);
+      if (error) {
+        notifyError(error);
+        return;
+      }
+      this.modal = null;
+      saveSource(source);
+      renameOwnPane();
+      await this.s.open(source, this.initialFilter ?? DEFAULT_SETTINGS.filter, loadDraft());
+      this.warnSnapshot();
+      this.s.syncDraft();
+      this.handle.focus();
+      cx.notify();
+    } catch (e) {
+      this.modal = null;
+      this.s.fail(e.message);
+      cx.notify();
     }
-    this.modal = null;
-    saveSource(source);
-    renameOwnPane();
-    const draft = loadDraft();
-    if (draft?.source?.tab === source.tab) this.s.restore(draft.state);
-    await this.s.open(source, this.initialFilter ?? DEFAULT_SETTINGS.filter);
-    this.warnSnapshot();
-    this.syncDraft();
-    this.handle.focus();
-    cx.notify();
   }
 
   // A snapshot read can fail (git missing, a remote machine unreachable) or
@@ -132,10 +143,10 @@ export default class Revue extends View {
   warnSnapshot() {
     const s = this.s;
     if (s.lostFiles.length) {
-      this.g.warn(`Annotations on ${s.lostFiles.length} file(s) no longer in the diff: ${s.lostFiles.join(", ")}. They are kept, but their lines can no longer be quoted.`);
+      notifyWarn(`Annotations on ${s.lostFiles.length} file(s) no longer in the diff: ${s.lostFiles.join(", ")}. They are kept, but their lines can no longer be quoted.`);
     }
     if (s.unreadable.size) {
-      this.g.warn(`${s.unreadable.size} file(s) could not be read — missing, or over Herdr's 1 MiB read limit.`);
+      notifyWarn(`${s.unreadable.size} file(s) could not be read — missing, or over Herdr's 1 MiB read limit.`);
     }
   }
 
@@ -244,14 +255,14 @@ export default class Revue extends View {
 
   act(action, cx) {
     const s = this.s;
-    const async = (fn) => cx.spawn(async (cx) => { await fn(); cx.notify(); });
+    const spawn = (fn) => cx.spawn(async (cx) => { await fn(); cx.notify(); });
     switch (action) {
-      case "down": async(() => this.moveReveal(1)); break;
-      case "up": async(() => this.moveReveal(-1)); break;
-      case "page_down": { const p = this.pageRows(); async(() => this.moveReveal(p)); break; }
-      case "page_up": { const p = this.pageRows(); async(() => this.moveReveal(-p)); break; }
-      case "home": async(() => this.moveReveal(-Infinity)); break;
-      case "end": async(() => this.moveReveal(Infinity)); break;
+      case "down": spawn(() => this.moveReveal(1)); break;
+      case "up": spawn(() => this.moveReveal(-1)); break;
+      case "page_down": { const p = this.pageRows(); spawn(() => this.moveReveal(p)); break; }
+      case "page_up": { const p = this.pageRows(); spawn(() => this.moveReveal(-p)); break; }
+      case "home": spawn(() => this.moveReveal(-Infinity)); break;
+      case "end": spawn(() => this.moveReveal(Infinity)); break;
       case "scroll_left": s.scrollHorizontal(-8); break;
       case "scroll_right": s.scrollHorizontal(8); break;
       case "next_hunk": this.reveal({ pane: "diff", index: s.stepHunk(1) }); break;
@@ -268,11 +279,11 @@ export default class Revue extends View {
       case "annotation_list":
         if (s.annotations.size) this.modal = { kind: "list", cursor: 0 };
         break;
-      case "next_annotation": async(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(1) })); break;
-      case "prev_annotation": async(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(-1) })); break;
+      case "next_annotation": spawn(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(1) })); break;
+      case "prev_annotation": spawn(async () => this.reveal({ pane: "diff", index: await s.stepAnnotation(-1) })); break;
       case "delete_annotation":
         s.deleteAtCursor();
-        this.syncDraft();
+        this.s.syncDraft();
         break;
       case "toggle_collapsed": s.toggleView("collapsed"); break;
       case "toggle_compact": s.toggleView("compact"); break;
@@ -282,10 +293,10 @@ export default class Revue extends View {
       case "toggle_hunk": s.toggleView("hunk"); break;
       case "mark_reviewed":
         s.markReviewed();
-        this.syncDraft();
+        this.s.syncDraft();
         // In the diff, Space means "reviewed, next": advance when there is
         // one, and bring the new file's top row on screen.
-        if (s.pane === "diff") async(async () => this.reveal(await s.stepFile(1)));
+        if (s.pane === "diff") spawn(async () => this.reveal(await s.stepFile(1)));
         break;
       case "filter_annotated": s.toggleAnnotatedOnly(); break;
       case "toggle_untracked":
@@ -303,20 +314,7 @@ export default class Revue extends View {
     }
   }
 
-  // ----- draft -----
-
-  // Mirror the unsent review into Herdr's shared store so any copy restores
-  // it later, and a pane copy born away from its source can bind to the tab
-  // remembered there. An empty review keeps the source alone: deleting the
-  // last note must not leave a ghost to resurrect.
-  syncDraft() {
-    if (!this.s.source) return;
-    const draft = { source: this.s.source, state: this.s.serialize() };
-    // setShared re-renders every mod: write only when the picture changed.
-    const cur = loadDraft();
-    if (cur && JSON.stringify(cur) === JSON.stringify(draft)) return;
-    saveDraft(draft);
-  }
+  // ----- scrolling and reload -----
 
   // Bring the position a session operation returned on screen: a highlight
   // off-screen reads as "the key did nothing".
@@ -377,29 +375,10 @@ export default class Revue extends View {
     });
   }
 
-  // Closing the tab ends the pass: deliver what is unsent, then let the
-  // draft go. The host gives close() a short deadline in which a newly
-  // started exec can finish; a send that misses it — or a dead agent —
-  // leaves the draft intact, so the next open restores the notes and the
-  // next close retries. A pass with nothing to send simply clears.
+  // Closing the tab ends the pass: the session delivers what is unsent and
+  // lets the draft go — core/session.js owns those rules.
   async close() {
-    const s = this.s;
-    if (!s.source) return;
-    if (!s.annotations.size) {
-      clearDraft();
-      return;
-    }
-    if (!this.g.agentAlive(s.source)) return; // the draft keeps the notes for the next open
-    // Clear before the await: the host can tear the copy down mid-send, and
-    // a clear that lands after teardown never persists — the notes would
-    // resurrect and re-send on every open. On failure, put them back.
-    const draft = { source: s.source, state: s.serialize() };
-    clearDraft();
-    try {
-      await this.g.send(s.source, s.message());
-    } catch {
-      saveDraft(draft);
-    }
+    await this.s.deliver();
   }
 
   // ----- modals -----
@@ -418,7 +397,7 @@ export default class Revue extends View {
       const chars = wrapChars(Math.max(200, this.diffW ?? 900), codeSize(), s.view.lineNumbers);
       const off = this.diffScroll.offset().y;
       const vp = this.diffScroll.viewport_size().height;
-      const { from, at } = s.editWindowRange(target, off, vp, this.diffHeights(s, chars), rowHeight());
+      const { from, at } = editWindowRange(s.diffRows, target, s.selected, off, vp, this.diffHeights(s, chars), rowHeight());
       const editorIndex = (at === -1 || at < from) ? 0 : at - from + 1;
       this.editScroll.scroll_to_item(editorIndex);
       cx.notify();
@@ -504,7 +483,8 @@ export default class Revue extends View {
     const cs = codeSize();
     const c = this.heightsCache;
     if (c && c.rows === s.diffRows && c.chars === chars && c.cs === cs) return c.sizes;
-    const sizes = s.diffRows.map((r) => r.kind === "line" ? wrappedLines(r.text, chars) * rowHeight() : rowHeight());
+    // Wrap is on here: rowHeightFor owns the pitch math, once per rebuild.
+    const sizes = s.diffRows.map((r) => rowHeightFor(true, r.kind, r.text, chars, rowHeight()));
     this.heightsCache = { rows: s.diffRows, chars, cs, sizes };
     return sizes;
   }

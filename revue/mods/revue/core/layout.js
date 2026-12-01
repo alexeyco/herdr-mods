@@ -12,7 +12,7 @@ export const GUTTER_W = 2.8;
 export const LANE_W = 1;
 export const CELL_GAP = 8;
 // The inline comment editor row's height: one owner for the slot the edit
-// window reserves (session.editWindowRange) and the row the view draws.
+// window reserves (editWindowRange) and the row the view draws.
 export const EDITOR_ROW_H = 34;
 
 // Where the code text starts in a row: everything left of it — the lanes and
@@ -34,6 +34,26 @@ export function wrapChars(paneW, cs, lineNumbers) {
 export function rowHeightFor(wrap, kind, text, chars, rowH) {
   if (!wrap || kind !== "line") return rowH;
   return wrappedLines(text, chars) * rowH;
+}
+
+// The plain window the diff shows while editing: it starts at the row
+// currently on top (so opening the editor never moves the view) and runs
+// far enough to cover the viewport plus the editor slot. `at` is the target
+// row, or -1 when the target is not a visible line (file-level note).
+export function editWindowRange(rows, target, selected, off, vp, heights, rowH) {
+  const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
+  const at = rows.findIndex((r) => r.kind === "line" && target.file === selected
+    && (r.type === "-" ? r.oldLine : r.newLine) === target.line
+    && (r.type === target.type || target.type === " "));
+  let from = 0;
+  let acc = 0;
+  while (from < rows.length && acc + hAt(from) <= off) { acc += hAt(from); from++; }
+  const need = (off - acc) + vp + rowH * 2 + EDITOR_ROW_H;
+  let to = from;
+  let sum = 0;
+  while (to < rows.length && sum < need) { sum += hAt(to); to++; }
+  if (at >= to) to = Math.min(rows.length, at + 2);
+  return { from, to, at };
 }
 
 // Home-relative path for display: /Users/x/… and /home/x/… read as ~/…

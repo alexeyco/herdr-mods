@@ -6,9 +6,50 @@ import { parseDiff, parseNameStatus, fileAsAdded, hunkRange } from "./diff.js";
 import { buildTree, flattenTree } from "./tree.js";
 import { Annotations, formatAnnotations } from "./annotations.js";
 import { languageOf, tokenizeLine, WHOLE_FILE_LINES } from "./syntax.js";
-import { EDITOR_ROW_H } from "./layout.js";
+
+/**
+ * The source tab the review binds to: its agent, space and repository.
+ * @typedef {Object} Source
+ * @property {string} tab
+ * @property {string} space
+ * @property {string} agent
+ * @property {string|null} machine
+ * @property {string} root
+ */
+
+/**
+ * One snapshot of one filter, as the gateway reads it.
+ * @typedef {Object} Snapshot
+ * @property {string} branch
+ * @property {string[]} paths - tracked paths (all mode)
+ * @property {string} nameStatus - git diff --name-status -z output
+ * @property {string} diff - full-context unified diff
+ * @property {[string, string|null][]} untracked - [path, content] pairs, null when unreadable
+ * @property {string[]} unreadable
+ */
+
+/**
+ * The unsent review, storage-ready.
+ * @typedef {Object} Draft
+ * @property {Source} source
+ * @property {{ annotations: Object[], reviewed: string[] }} state
+ */
+
+/**
+ * The outbound port the session needs: snapshots, contents, the draft store
+ * and delivery. adapters/herdr.js implements it; tests supply a stub.
+ * @typedef {Object} Gateway
+ * @property {(source: Source, filter: string, untracked: boolean) => Promise<Snapshot>} snapshot
+ * @property {(source: Source, path: string) => Promise<string>} content
+ * @property {(source: Source) => boolean} agentAlive
+ * @property {(source: Source, message: string) => Promise<void>} send
+ * @property {() => Draft|null} loadDraft
+ * @property {(draft: Draft) => void} saveDraft
+ * @property {() => void} clearDraft
+ */
 
 export class ReviewSession {
+  /** @param {Gateway} gateway */
   constructor(gateway) {
     this.g = gateway;
     this.source = null;
@@ -18,6 +59,10 @@ export class ReviewSession {
     this.annotatedOnly = false;
     this.files = new Map();
     this.order = [];
+    // tokenizeLine is pure in (text, language, open state): its results are
+    // cached per file object, so a rebuild reuses the runs it already drew.
+    // A reload replaces the file objects, and the entries go with them.
+    this.runsCache = new WeakMap();
     this.tree = buildTree([]);
     this.collapsed = new Set();
     this.rows = [];
@@ -26,6 +71,7 @@ export class ReviewSession {
     this.treeCursor = 0;
     this.diffCursor = 0;
     this.diffX = 0;
+    this.longestLine = 0;
     this.pane = "tree";
     this.annotations = new Annotations();
     this.reviewed = new Set();
@@ -42,9 +88,12 @@ export class ReviewSession {
 
   // ----- snapshot -----
 
-  async open(source, filter) {
+  // A draft from the same tab restores before the first reload, so
+  // annotations read inline and lost-file detection sees them from the start.
+  async open(source, filter, draft = null) {
     this.source = source;
     this.filter = filter;
+    if (draft?.source?.tab === source.tab) this.restore(draft.state);
     await this.reload();
   }
 
@@ -106,19 +155,29 @@ export class ReviewSession {
     this.refreshing = false;
   }
 
+  // The surface is up without a snapshot: the host check, or nothing to bind.
+  skipLoading() {
+    this.loading = false;
+  }
+
   async ensureContent(path) {
     const file = this.files.get(path);
     if (!file?.lazy) return;
+    // A newer reload owns the screen: a superseded read drops its result and
+    // its failure alike, so a stale error cannot mark the new snapshot's file.
+    const seq = this.reloadSeq;
     let content;
     try {
       content = await this.g.content(this.source, path);
     } catch {
+      if (seq !== this.reloadSeq) return;
       this.unreadable.add(path);
       file.lazy = false;
       file.newContent = [];
       file.oldContent = [];
       return;
     }
+    if (seq !== this.reloadSeq) return;
     const lines = content === "" ? [] : content.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     file.newContent = lines;
@@ -132,7 +191,7 @@ export class ReviewSession {
     let paths = [...this.files.keys()];
     if (this.annotatedOnly) paths = paths.filter((p) => this.annotations.countFor(p) > 0);
     if (this.hideReviewed) paths = paths.filter((p) => !this.reviewed.has(p));
-    this.order = paths.slice().sort((a, b) => a.localeCompare(b));
+    this.order = paths.sort((a, b) => a.localeCompare(b));
     this.tree = buildTree(paths);
     this.rows = flattenTree(this.tree, this.collapsed);
     // The highlight names the shown file whenever it is visible: any filter
@@ -144,7 +203,8 @@ export class ReviewSession {
   }
 
   toggleFolder(path) {
-    this.collapsed.has(path) ? this.collapsed.delete(path) : this.collapsed.add(path);
+    if (this.collapsed.has(path)) this.collapsed.delete(path);
+    else this.collapsed.add(path);
     this.rows = flattenTree(this.tree, this.collapsed);
   }
 
@@ -153,6 +213,7 @@ export class ReviewSession {
   buildDiffRows() {
     const file = this.files.get(this.selected);
     const rows = [];
+    this.longestLine = 0;
     if (!file) {
       this.diffRows = rows;
       this.diffCursor = 0;
@@ -173,8 +234,35 @@ export class ReviewSession {
       this.diffCursor = 0;
       return;
     }
-    // Syntax runs per row: the old and new
-    // sides each keep their own open comment or string, a hunk starts afresh.
+    const anns = this.annotations.list().filter((a) => a.file === this.selected && a.line > 0);
+    const { prep, comments } = this.rowHelpers(file, anns, rows);
+    for (const a of this.annotations.list()) if (a.line === 0 && a.file === this.selected) rows.push({ kind: "comment", text: a.text, hi: -1, line: 0, type: "file", file: true });
+    if (!file.hunks.length) this.plainRows(file, rows, prep, comments);
+    else if (this.view.collapsed) this.collapsedRows(file, rows, prep, comments, anns);
+    else this.hunkRows(file, rows, prep, comments, anns);
+    // The longest line is measured once per rebuild: horizontal scroll reads
+    // it per keystroke, and a held arrow must not rescan the rows.
+    let longest = 0;
+    for (const r of rows) if (r.kind === "line" && r.text.length > longest) longest = r.text.length;
+    this.longestLine = longest;
+    // Keep the cursor on the row it named: inserting a comment row must not
+    // slide the cursor onto a neighbour. A row that is gone (a view toggle
+    // rebuilt the list) falls back to the clamped index.
+    const cursorKey = this.diffRows[this.diffCursor] ? this.rowKey(this.diffRows[this.diffCursor]) : null;
+    this.diffRows = rows;
+    const at = cursorKey ? rows.findIndex((r) => this.rowKey(r) === cursorKey) : -1;
+    this.diffCursor = at >= 0 ? at : Math.min(this.diffCursor, Math.max(0, rows.length - 1));
+  }
+
+  // The row helpers both builders share: prep colours a line (the old and
+  // new sides each keep their own open comment or string, a hunk starts
+  // afresh), comments place a note inline, right after the line or range it
+  // names. A note reads on the side it names: a "-" note is keyed by an
+  // old-side number, everything else by a new-side number. A context row
+  // carries both sides, so it accepts a new-side note by its new number and
+  // a "-" note by its old number — never a "-" note by the new number,
+  // which would double it.
+  rowHelpers(file, anns, rows) {
     const lang = languageOf(file.path);
     const highlight = (file.newContent?.length ?? 0) <= WHOLE_FILE_LINES;
     let before = null;
@@ -187,30 +275,39 @@ export class ReviewSession {
       }
       let runs;
       if (highlight) {
-        try {
-          const res = tokenizeLine(l.text, lang, l.type === "-" ? before : after);
+        const state = l.type === "-" ? before : after;
+        let cache = this.runsCache.get(file);
+        if (!cache) {
+          cache = new Map();
+          this.runsCache.set(file, cache);
+        }
+        // The open state is two booleans: a fixed-width prefix keeps the key
+        // unambiguous for any text.
+        const key = `${state?.block ? 1 : 0}${state?.tpl ? 1 : 0}${l.text}`;
+        let res = cache.get(key);
+        if (!res) {
+          try {
+            res = tokenizeLine(l.text, lang, state);
+            cache.set(key, res);
+          } catch {
+            res = null;
+          }
+        }
+        if (res) {
           runs = res.runs;
           if (l.type === "-") before = res.state;
           else if (l.type === " ") before = after = res.state;
           else after = res.state;
-        } catch {
-          runs = null;
         }
       }
       return { ...l, hi, runs };
     };
-    const anns = this.annotations.list().filter((a) => a.file === this.selected && a.line > 0);
-    // A comment reads inline, right after the line (or the range) it names.
     const afterLine = new Map();
     for (const a of anns) {
       const at = a.endLine ?? a.line;
       if (!afterLine.has(at)) afterLine.set(at, []);
       afterLine.get(at).push(a);
     }
-    // A note reads on the side it names: a "-" note is keyed by an old-side
-    // number, everything else by a new-side number. A context row carries both
-    // sides, so it accepts a new-side note by its new number and a "-" note by
-    // its old number — never a "-" note by the new number, which would double it.
     const comments = (l, hi) => {
       const push = (a) => rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
       const primary = l.type === "-" ? l.oldLine : l.newLine;
@@ -223,75 +320,77 @@ export class ReviewSession {
         }
       }
     };
-    for (const a of this.annotations.list()) if (a.line === 0 && a.file === this.selected) rows.push({ kind: "comment", text: a.text, hi: -1, line: 0, type: "file", file: true });
-    if (!file.hunks.length) {
-      (file.newContent ?? []).forEach((text, i) => {
-        const c = prep({ type: " ", text, oldLine: i + 1, newLine: i + 1 }, -1);
-        rows.push({ kind: "line", ...c });
-        comments(c, -1);
-      });
-    } else if (this.view.collapsed) {
-      const changed = new Map();
-      // Where each old-side line sits in the new file, so a "-" note (which
-      // names an old number) still reads at its deletion point in this view.
-      const oldToNew = new Map();
-      for (const h of file.hunks) {
-        let lastNew = h.newStart - 1;
-        for (const l of h.lines) {
-          if (l.type === "-") { oldToNew.set(l.oldLine, lastNew); continue; }
-          if (l.type !== " " && l.newLine) changed.set(l.newLine, l.type);
-          if (l.oldLine != null && l.newLine) oldToNew.set(l.oldLine, l.newLine);
-          if (l.newLine) lastNew = l.newLine;
-        }
+    return { prep, comments };
+  }
+
+  // No hunks: the whole file reads as context (All mode, untracked files).
+  plainRows(file, rows, prep, comments) {
+    (file.newContent ?? []).forEach((text, i) => {
+      const c = prep({ type: " ", text, oldLine: i + 1, newLine: i + 1 }, -1);
+      rows.push({ kind: "line", ...c });
+      comments(c, -1);
+    });
+  }
+
+  // Collapsed: the new file with its changed lines tinted. A "-" note (which
+  // names an old number) still reads at its deletion point in this view.
+  collapsedRows(file, rows, prep, comments, anns) {
+    const changed = new Map();
+    // Where each old-side line sits in the new file.
+    const oldToNew = new Map();
+    for (const h of file.hunks) {
+      let lastNew = h.newStart - 1;
+      for (const l of h.lines) {
+        if (l.type === "-") { oldToNew.set(l.oldLine, lastNew); continue; }
+        if (l.type !== " " && l.newLine) changed.set(l.newLine, l.type);
+        if (l.oldLine != null && l.newLine) oldToNew.set(l.oldLine, l.newLine);
+        if (l.newLine) lastNew = l.newLine;
       }
-      const deletedAt = new Map();
-      for (const a of anns) {
-        if (a.type !== "-") continue;
-        const at = oldToNew.get(a.endLine ?? a.line);
-        if (at == null) continue;
-        if (!deletedAt.has(at)) deletedAt.set(at, []);
-        deletedAt.get(at).push(a);
-      }
-      const emitDeleted = (at) => {
-        for (const a of deletedAt.get(at) ?? []) rows.push({ kind: "comment", text: a.text, hi: -1, line: a.line, type: a.type });
-      };
-      emitDeleted(0);
-      (file.newContent ?? []).forEach((text, i) => {
-        const c = prep({ type: changed.get(i + 1) ?? " ", text, oldLine: null, newLine: i + 1 }, -1);
-        rows.push({ kind: "line", ...c });
-        comments(c, -1);
-        emitDeleted(i + 1);
-      });
-    } else {
-      file.hunks.forEach((h, hi) => {
-        const nums = h.lines.filter((l) => l.newLine).map((l) => l.newLine);
-        if (this.view.hunkCollapsed.has(hi)) {
-          rows.push({ kind: "folded", hi, count: h.lines.length });
-          for (const a of anns) if (a.line >= nums[0] && a.line <= nums[nums.length - 1]) rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
-          return;
-        }
-        let lines = h.lines;
-        if (this.view.compact) {
-          const keep = new Set();
-          lines.forEach((l, i) => {
-            if (l.type === " ") return;
-            for (let j = Math.max(0, i - 5); j <= Math.min(lines.length - 1, i + 5); j++) keep.add(j);
-          });
-          lines = lines.filter((_, i) => keep.has(i));
-        }
-        for (const l of lines) {
-          rows.push({ kind: "line", ...prep(l, hi) });
-          comments(l, hi);
-        }
-      });
     }
-    // Keep the cursor on the row it named: inserting a comment row must not
-    // slide the cursor onto a neighbour. A row that is gone (a view toggle
-    // rebuilt the list) falls back to the clamped index.
-    const cursorKey = this.diffRows[this.diffCursor] ? this.rowKey(this.diffRows[this.diffCursor]) : null;
-    this.diffRows = rows;
-    const at = cursorKey ? rows.findIndex((r) => this.rowKey(r) === cursorKey) : -1;
-    this.diffCursor = at >= 0 ? at : Math.min(this.diffCursor, Math.max(0, rows.length - 1));
+    const deletedAt = new Map();
+    for (const a of anns) {
+      if (a.type !== "-") continue;
+      const at = oldToNew.get(a.endLine ?? a.line);
+      if (at == null) continue;
+      if (!deletedAt.has(at)) deletedAt.set(at, []);
+      deletedAt.get(at).push(a);
+    }
+    const emitDeleted = (at) => {
+      for (const a of deletedAt.get(at) ?? []) rows.push({ kind: "comment", text: a.text, hi: -1, line: a.line, type: a.type });
+    };
+    emitDeleted(0);
+    (file.newContent ?? []).forEach((text, i) => {
+      const c = prep({ type: changed.get(i + 1) ?? " ", text, oldLine: null, newLine: i + 1 }, -1);
+      rows.push({ kind: "line", ...c });
+      comments(c, -1);
+      emitDeleted(i + 1);
+    });
+  }
+
+  // Hunks: each hunk's lines, folded to one placeholder or compacted to the
+  // changed lines plus five rows of context around them.
+  hunkRows(file, rows, prep, comments, anns) {
+    file.hunks.forEach((h, hi) => {
+      const nums = h.lines.filter((l) => l.newLine).map((l) => l.newLine);
+      if (this.view.hunkCollapsed.has(hi)) {
+        rows.push({ kind: "folded", hi, count: h.lines.length });
+        for (const a of anns) if (a.line >= nums[0] && a.line <= nums[nums.length - 1]) rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
+        return;
+      }
+      let lines = h.lines;
+      if (this.view.compact) {
+        const keep = new Set();
+        lines.forEach((l, i) => {
+          if (l.type === " ") return;
+          for (let j = Math.max(0, i - 5); j <= Math.min(lines.length - 1, i + 5); j++) keep.add(j);
+        });
+        lines = lines.filter((_, i) => keep.has(i));
+      }
+      for (const l of lines) {
+        rows.push({ kind: "line", ...prep(l, hi) });
+        comments(l, hi);
+      }
+    });
   }
 
   // A row's stable identity: line rows by their sides' numbers, comments by
@@ -445,7 +544,8 @@ export class ReviewSession {
     const target = this.pane === "tree" ? this.rows[this.treeCursor]?.node : null;
     const path = target && !target.dir ? target.path : this.selected;
     if (!path) return;
-    this.reviewed.has(path) ? this.reviewed.delete(path) : this.reviewed.add(path);
+    if (this.reviewed.has(path)) this.reviewed.delete(path);
+    else this.reviewed.add(path);
     if (this.hideReviewed) this.rebuildTree();
   }
 
@@ -463,7 +563,9 @@ export class ReviewSession {
   // inline and lost-file detection see them from the start.
   restore(state) {
     if (!state) return;
-    for (const a of state.annotations ?? []) this.annotations.set(a);
+    // Copy each annotation: the saved picture may alias the shared store,
+    // and the session must own what it holds.
+    for (const a of state.annotations ?? []) this.annotations.set({ ...a });
     for (const p of state.reviewed ?? []) this.reviewed.add(p);
   }
 
@@ -473,7 +575,8 @@ export class ReviewSession {
     if (key === "hunk") {
       const hi = this.diffRows[this.diffCursor]?.hi;
       if (hi >= 0) {
-        this.view.hunkCollapsed.has(hi) ? this.view.hunkCollapsed.delete(hi) : this.view.hunkCollapsed.add(hi);
+        if (this.view.hunkCollapsed.has(hi)) this.view.hunkCollapsed.delete(hi);
+        else this.view.hunkCollapsed.add(hi);
         this.buildDiffRows();
       }
       return;
@@ -546,33 +649,8 @@ export class ReviewSession {
   // blank space. Either direction means the person is looking at the code, so
   // the diff takes the cursor alike.
   scrollHorizontal(delta) {
-    let longest = 0;
-    for (const r of this.diffRows) if (r.kind === "line" && r.text.length > longest) longest = r.text.length;
-    this.diffX = Math.min(longest, Math.max(0, this.diffX + delta));
+    this.diffX = Math.min(this.longestLine, Math.max(0, this.diffX + delta));
     this.pane = "diff";
-  }
-
-  // The plain window the diff shows while editing: it starts at the row
-  // currently on top (so opening the editor never moves the view) and runs
-  // far enough to cover the viewport plus the editor slot. `at` is the target
-  // row, or -1 when the target is not a visible line (file-level note).
-  editWindowRange(target, off, vp, heights, rowH) {
-    const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
-    const at = this.diffRows.findIndex((r) => {
-      const l = this.rowLine(r);
-      return l && target.file === this.selected
-        && (l.type === "-" ? l.oldLine : l.newLine) === target.line
-        && (l.type === target.type || target.type === " ");
-    });
-    let from = 0;
-    let acc = 0;
-    while (from < this.diffRows.length && acc + hAt(from) <= off) { acc += hAt(from); from++; }
-    const need = (off - acc) + vp + rowH * 2 + EDITOR_ROW_H;
-    let to = from;
-    let sum = 0;
-    while (to < this.diffRows.length && sum < need) { sum += hAt(to); to++; }
-    if (at >= to) to = Math.min(this.diffRows.length, at + 2);
-    return { from, to, at };
   }
 
   // ----- delivery -----
@@ -580,5 +658,42 @@ export class ReviewSession {
   message() {
     const contents = new Map([...this.files].map(([p, f]) => [p, { newContent: f.newContent ?? [], oldContent: f.oldContent ?? [] }]));
     return formatAnnotations(this.annotations, contents);
+  }
+
+  // Mirror the unsent review into the draft store so any copy restores it
+  // later, and a pane copy born away from its source can bind to the tab
+  // remembered there. An empty review keeps the source alone: deleting the
+  // last note must not leave a ghost to resurrect.
+  syncDraft() {
+    if (!this.source) return;
+    const draft = { source: this.source, state: this.serialize() };
+    // setShared re-renders every mod: write only when the picture changed.
+    const cur = this.g.loadDraft();
+    if (cur && JSON.stringify(cur) === JSON.stringify(draft)) return;
+    this.g.saveDraft(draft);
+  }
+
+  // Closing the tab ends the pass: deliver what is unsent, then let the
+  // draft go. The host gives close() a short deadline in which a newly
+  // started exec can finish; a send that misses it — or a dead agent —
+  // leaves the draft intact, so the next open restores the notes and the
+  // next close retries. A pass with nothing to send simply clears.
+  async deliver() {
+    if (!this.source) return;
+    if (!this.annotations.size) {
+      this.g.clearDraft();
+      return;
+    }
+    if (!this.g.agentAlive(this.source)) return; // the draft keeps the notes for the next open
+    // Clear before the await: the host can tear the copy down mid-send, and
+    // a clear that lands after teardown never persists — the notes would
+    // resurrect and re-send on every open. On failure, put them back.
+    const draft = { source: this.source, state: this.serialize() };
+    this.g.clearDraft();
+    try {
+      await this.g.send(this.source, this.message());
+    } catch {
+      this.g.saveDraft(draft);
+    }
   }
 }

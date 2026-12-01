@@ -40,9 +40,9 @@ The system SHALL open the review of the calling space's repository, bound to tha
 - **WHEN** the resolved folder is not a git repository
 - **THEN** the error panel names it ("Not a git repository") and Retry answers
 
-#### Snapshot read fails at open
+#### The first read fails at open
 
-- **WHEN** the source resolved but the first snapshot read fails (git missing, a remote machine unreachable, the diff over Herdr's 8 MiB output limit)
+- **WHEN** the open fails — git cannot run (missing, a remote machine unreachable), or the diff is over Herdr's 8 MiB output limit
 - **THEN** the pane shows an error panel naming the failure with Retry (`Enter`); it never strands the person on "Loading…"
 - **AND** the tab itself closes through Herdr, never through the panel
 
@@ -319,7 +319,7 @@ The system SHALL deliver all annotations to the source tab's first agent when th
 
 ### Comment message format
 
-The system SHALL format the delivered message as Revue entries with code context.
+The system SHALL format the delivered message as Revue entries with code context. Body lines of the comment that look like entry headers (`## `) or code fences (` ``` `) carry a leading space, so the comment text cannot break the message's structure.
 
 #### Line annotation entry
 

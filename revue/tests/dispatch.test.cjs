@@ -10,7 +10,7 @@ const vm = require("node:vm");
 
 const MOD = path.join(__dirname, "..", "mods", "revue");
 const FILES = [
-  "core/settings.js", "core/diff.js", "core/layout.js", "core/tree.js", "core/annotations.js",
+  "core/settings.js", "core/source.js", "core/diff.js", "core/layout.js", "core/tree.js", "core/annotations.js",
   "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js",
   "adapters/git.js", "adapters/file-icons.js", "adapters/herdr.js",
   "ui/kit.js", "ui/render.js", "main.js",
@@ -77,6 +77,9 @@ function flushTimers() {
 // Tests override these to drive failures and holds; null is the happy path.
 let execImpl = null;
 let hcImpl = null;
+let nextCommandImpl = null;
+let readTextImpl = null;
+let watchImpl = null;
 const cx = {
   focus_handle: () => {
     const h = {
@@ -145,9 +148,9 @@ const sandbox = {
     if (a.includes("ls-files")) return { code: 0, stdout: "", stderr: "" };
     return { code: 0, stdout: SAMPLE, stderr: "" };
   },
-  readTextFile: async () => null,
+  readTextFile: async (p, o) => readTextImpl ? readTextImpl(p, o) : null,
   appHome: () => "/tmp/herdr-app",
-  watchFolder: async () => [],
+  watchFolder: async () => watchImpl ? watchImpl() : [],
   hc: async (args) => {
     calls.sent.push(args);
     return hcImpl ? hcImpl(args) : { code: 0, stdout: "", stderr: "" };
@@ -157,7 +160,7 @@ const sandbox = {
   shared: (k) => sharedStore[k] ?? null,
   setShared: (k, v) => { sharedStore[k] = v; },
   keys: () => keysImpl ? keysImpl() : [],
-  nextCommand: () => new Promise(() => {}),
+  nextCommand: () => nextCommandImpl ? nextCommandImpl() : new Promise(() => {}),
 };
 vm.createContext(sandbox);
 vm.runInContext(
@@ -165,6 +168,7 @@ vm.runInContext(
   + "\n;const ui = { body, statusBar, modal, errorPanel };"
   + "\n;globalThis.Revue = Revue;"
   + "\n;globalThis.__paneKey = paneKey;"
+  + "\n;globalThis.__gateway = createGateway;"
   + "\n;globalThis.__git = { readFile, loadDiff, currentBranch, untrackedFiles, trackedFiles, resolveRoot };",
   sandbox,
   { filename: "revue-dispatch.js" },
@@ -191,7 +195,7 @@ async function openedView({ draft = null, source = null, focus = null } = {}) {
 test("dispatch: closing with nothing to send ends the pass and clears the draft", async () => {
   const view = await openedView();
   view.s.reviewed.add("a.js");
-  view.syncDraft();
+  view.s.syncDraft();
   assert.ok(sharedStore["revue.draft"]);
   await view.close();
   assert.equal(calls.sent.length, 0);
@@ -256,7 +260,7 @@ test("dispatch: close clears the draft before the send settles, so notes never r
 test("dispatch: a failed send on close keeps the draft for the next open", async () => {
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
-  view.syncDraft();
+  view.s.syncDraft();
   hcImpl = () => ({ code: 1, stdout: "", stderr: "agent gone" });
   await view.close();
   assert.equal(calls.sent.length, 1, "the send was attempted");
@@ -267,7 +271,7 @@ test("dispatch: a failed send on close keeps the draft for the next open", async
 test("dispatch: close keeps the draft when the agent is no longer alive", async () => {
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note");
-  view.syncDraft();
+  view.s.syncDraft();
   view.s.source.agent = "dead-address";
   await view.close();
   assert.equal(calls.sent.length, 0);
@@ -328,7 +332,7 @@ test("dispatch: the editor sits under the green side, not the red with the same 
   view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
   view.key({ keystroke: "a", modifiers: {} }, cx);
   assert.equal(view.editing.target.type, "+");
-  const range = view.s.editWindowRange(view.editing.target, 0, 600, 21, 21);
+  const range = sandbox.editWindowRange(view.s.diffRows, view.editing.target, view.s.selected, 0, 600, 21, 21);
   assert.equal(range.at, 1, "the target is the green row, not the red (index 0)");
   assert.equal(range.from, 0, "the window starts at the visible top, no recentering");
   assert.ok(range.to > range.at, "the editor slot fits after the target");
@@ -493,6 +497,37 @@ test("git: a failed or oversized read throws instead of returning empty output",
   execImpl = () => ({ code: 0, stdout: "x".repeat(8 * 1024 * 1024), stderr: "" });
   await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /8 MiB/);
   execImpl = null;
+});
+
+test("git: untracked contents read in parallel, one failure does not sink the rest", async () => {
+  const g = sandbox.__gateway();
+  execImpl = (cmd, args) => {
+    const a = args ?? [];
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    if (a.includes("--others")) return { code: 0, stdout: "a\0b\0", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const started = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  readTextImpl = async (p) => {
+    started.push(p);
+    await gate;
+    return p.endsWith("/a") ? "A" : null;
+  };
+  try {
+    const snapP = g.snapshot({ root: "/repo", machine: null }, "unstaged", true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(started.length, 2, "both reads are in flight before either settles");
+    release();
+    const snap = await snapP;
+    assert.deepEqual(snap.untracked, [["a", "A"], ["b", null]]);
+    assert.deepEqual(snap.unreadable, ["b"]);
+  } finally {
+    release();
+    execImpl = null;
+    readTextImpl = null;
+  }
 });
 
 test("git: an oversized multi-byte read is caught by bytes, not UTF-16 units", async () => {
@@ -738,7 +773,7 @@ test("dispatch: deleting the last note empties the draft, not a ghost", async ()
   view.s.pane = "diff";
   view.s.diffCursor = view.s.lineRows().find(({ r }) => r.type === "+").i;
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "only");
-  view.syncDraft();
+  view.s.syncDraft();
   assert.equal(sharedStore["revue.draft"].state.annotations.length, 1);
   view.key({ keystroke: "d", modifiers: {} }, cx);
   assert.equal(view.s.annotations.size, 0);
@@ -750,6 +785,77 @@ test("dispatch: an open records the source, so a first pane copy can bind", asyn
   const draft = sharedStore["revue.draft"];
   assert.equal(draft.source.tab, "t1");
   assert.deepEqual(draft.state.annotations, [], "the binding is stored even before any note");
+});
+
+test("dispatch: a git that cannot run is named, not called 'not a repository'", async () => {
+  execImpl = () => { throw new Error("spawn git ENOENT"); };
+  const view = await openedView();
+  assert.ok(view.s.error, "the failure is reported, not stranded on Loading");
+  assert.match(view.s.error, /git/i);
+  assert.ok(!view.s.error.includes("Not a git repository"), "a missing git is not a missing repository");
+  assert.equal(view.s.loading, false);
+  execImpl = null;
+});
+
+test("dispatch: a failed bind names the failure on the error panel", async () => {
+  const view = await openedView({ focus: () => ({ tab: "t9", space: "s9", cwd: "/repo" }) });
+  assert.equal(view.modal?.kind, "agents");
+  execImpl = () => { throw new Error("machine unreachable"); };
+  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.modal, null);
+  assert.match(view.s.error, /git/i);
+  execImpl = null;
+});
+
+test("dispatch: a rejecting command channel does not crash the copy", async () => {
+  nextCommandImpl = () => Promise.reject(new Error("channel closed"));
+  const view = await openedView();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(view.s, "the copy lives; the loop left quietly");
+  nextCommandImpl = null;
+});
+
+// ----- the icon-pack follower: per-copy cache, callback delivery -----
+
+function followerCx() {
+  const fakeCx = {
+    spawn: (fn) => Promise.resolve(fn(fakeCx)),
+    timer: { after: (_ms, fn) => { fn(); } },
+    notify: () => {},
+  };
+  return fakeCx;
+}
+
+test("file-icons: the follower delivers through the callback, a reread gives a new identity", async () => {
+  const table = { file: "f", folder: "d", fileNames: {}, folderNames: {}, fileExtensions: {} };
+  readTextImpl = async () => JSON.stringify(table);
+  let watchCalls = 0;
+  watchImpl = () => {
+    watchCalls++;
+    if (watchCalls === 1) return Promise.resolve([]);
+    return new Promise(() => {});
+  };
+  const delivered = [];
+  sandbox.followFileIcons(followerCx(), (icons) => delivered.push(icons));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(delivered.length, 2, "the first read plus the watch event's reread");
+  assert.notStrictEqual(delivered[0], delivered[1], "a reread gives a new object: identity tells the view to redraw");
+  assert.equal(delivered[1].file, "f");
+  assert.equal(watchCalls, 2, "the second watch waits");
+  readTextImpl = null;
+  watchImpl = null;
+});
+
+test("file-icons: an absent pack delivers nothing", async () => {
+  readTextImpl = async () => null;
+  watchImpl = () => new Promise(() => {});
+  const delivered = [];
+  sandbox.followFileIcons(followerCx(), (icons) => delivered.push(icons));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(delivered.length, 0, "no table, nothing to draw");
+  readTextImpl = null;
+  watchImpl = null;
 });
 
 test("dispatch: retry without a source re-runs the whole open", async () => {

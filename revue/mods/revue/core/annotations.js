@@ -7,6 +7,9 @@
 export class Annotations {
   constructor() {
     this.map = new Map();
+    // Per-file counts, maintained on write: the tree reads one per visible
+    // row per render, and a scan of every annotation per row would be O(n²).
+    this.counts = new Map();
   }
 
   key(file, line, type) {
@@ -14,7 +17,9 @@ export class Annotations {
   }
 
   set(annotation) {
-    this.map.set(this.key(annotation.file, annotation.line, annotation.type), annotation);
+    const key = this.key(annotation.file, annotation.line, annotation.type);
+    if (!this.map.has(key)) this.counts.set(annotation.file, (this.counts.get(annotation.file) ?? 0) + 1);
+    this.map.set(key, annotation);
   }
 
   get(file, line, type) {
@@ -22,11 +27,16 @@ export class Annotations {
   }
 
   delete(file, line, type) {
-    return this.map.delete(this.key(file, line, type));
+    if (!this.map.delete(this.key(file, line, type))) return false;
+    const n = (this.counts.get(file) ?? 0) - 1;
+    if (n > 0) this.counts.set(file, n);
+    else this.counts.delete(file);
+    return true;
   }
 
   clear() {
     this.map.clear();
+    this.counts.clear();
   }
 
   get size() {
@@ -34,9 +44,7 @@ export class Annotations {
   }
 
   countFor(file) {
-    let n = 0;
-    for (const a of this.map.values()) if (a.file === file) n++;
-    return n;
+    return this.counts.get(file) ?? 0;
   }
 
   // Files alphabetical, annotations ascending by line (file-level first).
@@ -89,8 +97,9 @@ export function formatAnnotations(annotations, contents) {
         parts.push("```" + lang, ...lines, "```");
       }
     }
-    // Protect parsers: body lines that look like headers get a leading space.
-    parts.push(...a.text.split("\n").map((l) => (l.startsWith("## ") ? " " + l : l)));
+    // Protect parsers: body lines that look like headers or fences get a
+    // leading space, so the comment cannot break the message's structure.
+    parts.push(...a.text.split("\n").map((l) => (l.startsWith("## ") || l.startsWith("```") ? " " + l : l)));
     entries.push(parts.join("\n"));
   }
   return entries.join("\n\n");

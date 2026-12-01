@@ -1,10 +1,12 @@
 // adapters/herdr.js: the only place that talks to Herdr. Implements the
-// gateway the core session expects, plus the launch-time reads (source tab,
-// agent, settings) and the delivery/close side effects.
+// Gateway port core/session.js declares (snapshots, contents, the draft
+// store, delivery), plus the launch-time reads (source tab, agent, settings)
+// and the notifications the View draws with.
 import {
   readTextFile, appHome, hc, notify, focused, agents, spaces, panes, run, shared, setShared, keys,
 } from "herdr";
 import { mergeSettings } from "../core/settings.js";
+import { pickAgent } from "../core/source.js";
 import { shortPath } from "../core/layout.js";
 import { resolveRoot, currentBranch, loadDiff, untrackedFiles, trackedFiles, readFile } from "./git.js";
 
@@ -36,6 +38,16 @@ export function saveDraft(draft) {
 
 export function clearDraft() {
   setShared(DRAFT_KEY, null);
+}
+
+export function notifyError(body) {
+  notify({ title: "Revue", body, level: "error" });
+}
+
+// `title` names the kind of notice: settings problems and snapshot
+// warnings are different things, and a wrong title misfiles the report.
+export function notifyWarn(body, title = "Revue") {
+  notify({ title, body });
 }
 
 // The last bound source, kept apart from the draft: closing a pass clears
@@ -106,11 +118,7 @@ export async function resolveSource() {
   const space = spaces().find((s) => s.active) ?? spaces().find((s) => s.id === focused()?.space);
   const ownTab = (space?.tabs ?? []).find((t) => t.active)?.id;
   const inSpace = agents().filter((a) => a.space === space?.id && a.tab !== ownTab);
-  // One agent: unambiguous. Several: prefer the tab this review last bound
-  // in this space; otherwise leave it to the picker rather than guess.
-  const agent = inSpace.length === 1
-    ? inSpace[0]
-    : inSpace.find((a) => a.tab === loadSource()?.tab) ?? null;
+  const agent = pickAgent(inSpace, loadSource()?.tab);
   if (!agent) return { error: "No agent in this tab — review comments would have nowhere to go." };
   // The space's folder is where it was created, not where the agent works:
   // the repository is the agent pane's live cwd.
@@ -133,15 +141,20 @@ export function createGateway() {
       const extra = [];
       const unreadable = [];
       if (filter === "unstaged" && untracked) {
-        for (const path of await untrackedFiles(root, machine)) {
-          // One unreadable file must not sink the whole snapshot: it stays
-          // in the tree with a placeholder instead of silent empty content.
+        const paths = await untrackedFiles(root, machine);
+        // The reads run in parallel; one unreadable file must not sink the
+        // whole snapshot: it stays in the tree with a placeholder instead of
+        // silent empty content. Results keep the paths order.
+        const read = await Promise.all(paths.map(async (path) => {
           try {
-            extra.push([path, await readFile(root, path, machine)]);
+            return [path, await readFile(root, path, machine)];
           } catch {
-            extra.push([path, null]);
-            unreadable.push(path);
+            return [path, null];
           }
+        }));
+        for (const [path, content] of read) {
+          extra.push([path, content]);
+          if (content === null) unreadable.push(path);
         }
       }
       return { branch, paths: [], nameStatus, diff, untracked: extra, unreadable };
@@ -160,14 +173,9 @@ export function createGateway() {
       if (r.code !== 0) throw new Error(r.stderr?.trim() || "hc send failed");
     },
 
-    error(body) {
-      notify({ title: "Revue", body, level: "error" });
-    },
-
-    // `title` names the kind of notice: settings problems and snapshot
-    // warnings are different things, and a wrong title misfiles the report.
-    warn(body, title = "Revue") {
-      notify({ title, body });
-    },
+    // The draft store: the session's delivery rules read and write it.
+    loadDraft,
+    saveDraft,
+    clearDraft,
   };
 }

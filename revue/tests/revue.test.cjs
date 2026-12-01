@@ -8,7 +8,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const MOD = path.join(__dirname, "..", "mods", "revue");
-const FILES = ["core/settings.js", "core/diff.js", "core/layout.js", "core/tree.js", "core/annotations.js", "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js"];
+const FILES = ["core/settings.js", "core/source.js", "core/diff.js", "core/layout.js", "core/tree.js", "core/annotations.js", "core/keys.js", "core/file-icons.js", "core/syntax.js", "core/session.js"];
 
 const source = FILES.map((f) =>
   fs.readFileSync(path.join(MOD, f), "utf8")
@@ -26,6 +26,7 @@ vm.createContext(sandbox);
 // names the tests use to the sandbox explicitly.
 const NAMES = [
   "DEFAULT_SETTINGS", "ENUMS", "mergeSettings",
+  "pickAgent", "chooseSource",
   "parseNameStatus", "parseDiff", "fileAsAdded", "hunkRange",
   "buildTree", "flattenTree",
   "Annotations", "languageFor", "formatAnnotations",
@@ -34,11 +35,12 @@ const NAMES = [
   "fileIcon", "isLight",
   "tokenizeLine", "languageOf",
   "wrappedLines", "wrapRuns",
-  "CHAR_W", "GUTTER_W", "LANE_W", "CELL_GAP", "textStart", "wrapChars", "rowHeightFor", "shortPath",
+  "CHAR_W", "GUTTER_W", "LANE_W", "CELL_GAP", "textStart", "wrapChars", "rowHeightFor", "editWindowRange", "shortPath",
 ];
 vm.runInContext(source + `\n;Object.assign(globalThis, { ${NAMES.join(", ")} });`, sandbox, { filename: "revue-glue.js" });
 const {
   DEFAULT_SETTINGS, ENUMS, mergeSettings,
+  pickAgent, chooseSource,
   parseDiff, parseNameStatus, fileAsAdded, hunkRange,
   buildTree, flattenTree,
   Annotations, formatAnnotations, languageFor,
@@ -47,7 +49,7 @@ const {
   fileIcon, isLight,
   tokenizeLine, languageOf,
   wrappedLines, wrapRuns,
-  CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor, shortPath,
+  CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor, editWindowRange, shortPath,
 } = sandbox;
 
 const SAMPLE = [
@@ -143,6 +145,26 @@ test("annotations: replace on the same line, delete, order", () => {
   assert.equal(a.size, 2);
 });
 
+test("annotations: countFor tracks replace and delete", () => {
+  const a = new Annotations();
+  a.set({ file: "x.js", line: 1, endLine: null, type: "+", text: "one" });
+  a.set({ file: "x.js", line: 1, endLine: null, type: "+", text: "two" });
+  assert.equal(a.countFor("x.js"), 1, "a replace does not double the count");
+  assert.equal(a.countFor("absent.js"), 0);
+  a.delete("x.js", 1, "+");
+  assert.equal(a.countFor("x.js"), 0, "the last delete empties the count");
+  a.set({ file: "x.js", line: 2, endLine: null, type: "+", text: "three" });
+  assert.equal(a.countFor("x.js"), 1, "the count comes back");
+});
+
+test("formatAnnotations: body lines that look like fences are protected", () => {
+  const a = new Annotations();
+  a.set({ file: "a.js", line: 1, endLine: null, type: "+", text: "before\n```\nafter" });
+  const contents = new Map([["a.js", { newContent: ["code"], oldContent: [] }]]);
+  const out = formatAnnotations(a, contents);
+  assert.ok(out.includes("\n ```\n"), "a fence-looking body line gets a leading space");
+});
+
 test("formatAnnotations: entry headers, fenced context, ordering", () => {
   const a = new Annotations();
   a.set({ file: "src/app.js", line: 2, endLine: null, type: "+", text: "Rename this" });
@@ -207,6 +229,39 @@ test("settings: defaults, enums, unknown keys", () => {
   const merged = mergeSettings(DEFAULT_SETTINGS, { filter: "bogus", nope: 1 }, problems);
   assert.equal(merged.filter, "unstaged");
   assert.equal(problems.length, 2);
+});
+
+test("source: pickAgent — one wins, several prefer the remembered tab", () => {
+  const a1 = { tab: "t1" };
+  const a2 = { tab: "t2" };
+  assert.strictEqual(pickAgent([a1], undefined), a1);
+  assert.strictEqual(pickAgent([a1, a2], "t2"), a2);
+  assert.equal(pickAgent([a1, a2], "t9"), null);
+  assert.equal(pickAgent([a1, a2], undefined), null);
+  assert.equal(pickAgent([], "t1"), null);
+});
+
+test("source: chooseSource — resolved, live draft, live remembered, else null", () => {
+  const resolved = { tab: "r" };
+  const draftSource = { tab: "d" };
+  const remembered = { tab: "m" };
+  const alive = (s) => s.tab !== "dead";
+  assert.strictEqual(chooseSource({ resolved, draft: { source: draftSource }, remembered }, alive), resolved);
+  assert.strictEqual(chooseSource({ resolved: null, draft: { source: draftSource }, remembered }, alive), draftSource);
+  assert.strictEqual(chooseSource({ resolved: null, draft: { source: { tab: "dead" } }, remembered }, alive), remembered);
+  assert.equal(chooseSource({ resolved: null, draft: null, remembered: { tab: "dead" } }, alive), null);
+  assert.equal(chooseSource({ resolved: null, draft: null, remembered: null }, alive), null);
+});
+
+test("session: open restores a draft from the same tab only", async () => {
+  const note = { file: "b.js", line: 1, endLine: null, type: "+", text: "mine" };
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged", { source: { tab: "other" }, state: { annotations: [note], reviewed: [] } });
+  assert.equal(s.annotations.size, 0, "another tab's draft is not restored");
+  const t = new ReviewSession(stubGateway());
+  await t.open(SOURCE, "unstaged", { source: { tab: SOURCE.tab }, state: { annotations: [note], reviewed: ["src/app.js"] } });
+  assert.equal(t.annotations.size, 1);
+  assert.ok(t.reviewed.has("src/app.js"));
 });
 
 test("schema, mod.json and defaults agree", () => {
@@ -483,6 +538,21 @@ test("wrappedLines: greedy word wrap counts whole lines", () => {
   assert.equal(wrappedLines("", 40), 1);
 });
 
+test("layout: the edit window covers the viewport and the editor slot", () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({ kind: "line", type: " ", text: `l${i + 1}`, oldLine: i + 1, newLine: i + 1 }));
+  const target = { file: "a.js", line: 5, type: " " };
+  const r = editWindowRange(rows, target, "a.js", 0, 60, 20, 20);
+  assert.equal(r.at, 4, "the target row is found by its line and side");
+  assert.equal(r.from, 0, "the window starts at the visible top");
+  assert.ok(r.to > r.at, "the editor slot fits after the target");
+  const far = editWindowRange(rows, { file: "a.js", line: 10, type: " " }, "a.js", 0, 20, 20, 20);
+  assert.ok(far.to >= 10, "a target below the window stretches it");
+  const other = editWindowRange(rows, { file: "b.js", line: 5, type: " " }, "a.js", 0, 60, 20, 20);
+  assert.equal(other.at, -1, "another file's target is not in this window");
+  const scrolled = editWindowRange(rows, target, "a.js", 40, 60, 20, 20);
+  assert.equal(scrolled.from, 2, "the window starts at the row currently on top");
+});
+
 test("layout: home paths read as ~", () => {
   assert.equal(shortPath("/Users/alexeyco/etc/github.com/alexeyco/revue"), "~/etc/github.com/alexeyco/revue");
   assert.equal(shortPath("/home/alice/repo"), "~/repo");
@@ -699,6 +769,138 @@ test("session: a superseded reload cannot overwrite the newer snapshot", async (
   releaseLate();
   await late;
   assert.equal(s.branch, "b2", "the late first read lands on the floor, not on the screen");
+});
+
+test("session: a stale content failure cannot mark a file unreadable in a newer snapshot", async () => {
+  let n = 0;
+  let entered;
+  const enteredP = new Promise((r) => { entered = r; });
+  let failLate;
+  let snapA;
+  let snapB;
+  const snap = { branch: "main", paths: ["a.txt"], nameStatus: "", diff: "", untracked: [] };
+  const s = new ReviewSession(stubGateway({
+    snapshot: () => {
+      n++;
+      return n === 1 ? new Promise((r) => { snapA = r; }) : new Promise((r) => { snapB = r; });
+    },
+    content: () => {
+      if (n === 1) {
+        entered();
+        return new Promise((_r, rej) => { failLate = () => rej(new Error("too large")); });
+      }
+      return Promise.resolve("one\n");
+    },
+  }));
+  s.source = SOURCE;
+  s.filter = "all"; // lazy files: reload reads the selected file's content
+  const late = s.reload();
+  snapA(snap);
+  await enteredP; // reload A waits inside ensureContent
+  const quick = s.reload();
+  snapB(snap);
+  await quick; // reload B installed its own unreadable set and read the file
+  failLate();
+  await late;
+  s.buildDiffRows();
+  assert.ok(!s.unreadable.has("a.txt"), "the stale failure lands on the floor, not in the new set");
+  assert.deepEqual(s.diffRows.map((r) => r.kind), ["line"]);
+});
+
+test("session: syntax runs are cached across rebuilds", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  const before = s.diffRows.find((r) => r.kind === "line" && r.newLine === 1).runs;
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  const after = s.diffRows.find((r) => r.kind === "line" && r.newLine === 1).runs;
+  assert.strictEqual(after, before, "the same line reuses its runs");
+});
+
+// ----- the session's delivery rules, with a stub draft store -----
+
+function deliveryGateway(overrides = {}) {
+  const store = { draft: null };
+  const sent = [];
+  const g = stubGateway({
+    loadDraft: () => store.draft,
+    saveDraft: (d) => { store.draft = d; },
+    clearDraft: () => { store.draft = null; },
+    agentAlive: () => true,
+    send: async (source, message) => { sent.push({ source, message }); },
+    ...overrides,
+  });
+  return { g, store, sent };
+}
+
+test("session: syncDraft mirrors the review and writes only on change", async () => {
+  const { g, store } = deliveryGateway();
+  const s = new ReviewSession(g);
+  await s.open(SOURCE, "unstaged");
+  s.syncDraft();
+  assert.equal(store.draft.source.tab, SOURCE.tab);
+  assert.deepEqual(store.draft.state.annotations, [], "the binding is stored even before any note");
+  let writes = 0;
+  g.saveDraft = (d) => { writes++; store.draft = d; };
+  s.syncDraft();
+  assert.equal(writes, 0, "an unchanged picture is not rewritten");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  s.syncDraft();
+  assert.equal(writes, 1);
+  assert.equal(store.draft.state.annotations.length, 1);
+});
+
+test("session: deliver clears before the send settles", async () => {
+  const { g, store, sent } = deliveryGateway();
+  let release;
+  g.send = (source, message) => {
+    sent.push({ source, message });
+    return new Promise((r) => { release = r; });
+  };
+  const s = new ReviewSession(g);
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  s.syncDraft();
+  const closing = s.deliver();
+  assert.equal(store.draft, null, "cleared while the send is in flight");
+  release();
+  await closing;
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].message.includes("## src/app.js:2 (+)"));
+  assert.equal(store.draft, null, "delivered notes do not resurrect");
+});
+
+test("session: a failed send puts the notes back", async () => {
+  const { g, store } = deliveryGateway({ send: async () => { throw new Error("agent gone"); } });
+  const s = new ReviewSession(g);
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  s.syncDraft();
+  await s.deliver();
+  assert.equal(store.draft.state.annotations[0].text, "note", "the notes survive for the next open");
+});
+
+test("session: a dead agent keeps the draft without a send", async () => {
+  const { g, store, sent } = deliveryGateway({ agentAlive: () => false });
+  const s = new ReviewSession(g);
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
+  s.syncDraft();
+  await s.deliver();
+  assert.equal(sent.length, 0);
+  assert.ok(store.draft, "the notes survive for the next open");
+});
+
+test("session: a pass with nothing to send clears the draft", async () => {
+  const { g, store, sent } = deliveryGateway();
+  const s = new ReviewSession(g);
+  await s.open(SOURCE, "unstaged");
+  s.reviewed.add("b.js");
+  s.syncDraft();
+  assert.ok(store.draft);
+  await s.deliver();
+  assert.equal(sent.length, 0);
+  assert.equal(store.draft, null, "marks end with the pass");
 });
 
 test("session: submitting an empty comment removes it", async () => {
