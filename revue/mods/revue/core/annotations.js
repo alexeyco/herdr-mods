@@ -94,12 +94,21 @@ export function formatAnnotations(annotations, contents) {
       const lines = contextLines(content ?? [], a.line, a.endLine);
       if (lines.length) {
         const lang = languageFor(a.file);
-        parts.push("```" + lang, ...lines, "```");
+        // A quoted line that itself opens a fence would close the block
+        // early: the block's fence must outrun every backtick run that
+        // starts a quoted line, so the code stays verbatim inside it.
+        let run = 0;
+        for (const l of lines) {
+          const m = /^ {0,3}(`+)/.exec(l);
+          if (m && m[1].length > run) run = m[1].length;
+        }
+        const fence = "`".repeat(Math.max(3, run + 1));
+        parts.push(fence + lang, ...lines, fence);
       }
     }
     // Protect parsers: body lines that look like headers or fences get a
     // leading space, so the comment cannot break the message's structure.
-    parts.push(...a.text.split("\n").map((l) => (l.startsWith("## ") || l.startsWith("```") ? " " + l : l)));
+    parts.push(...a.text.split("\n").map((l) => (/^ {0,3}(## |```)/.test(l) ? " " + l : l)));
     entries.push(parts.join("\n"));
   }
   return entries.join("\n\n");

@@ -84,17 +84,30 @@ export default class Revue extends View {
       this.initialFilter = settings.filter;
       const draft = loadDraft();
       const remembered = loadSource();
-      const { source, error } = await resolveSource();
       // A tab-born copy sees its own tab in focus, which has no agent: the
       // policy falls back to the draft's source, then to the last bound source
       // (kept apart from the draft so closing a pass never forgets the tab).
-      const chosen = chooseSource({ resolved: error ? null : source, draft, remembered }, (s) => this.g.agentAlive(s));
+      // A git that cannot run joins the same chain instead of skipping it: a
+      // live draft or remembered source on another machine still binds.
+      let resolved = null;
+      let execFailed = null;
+      try {
+        const { source, error } = await resolveSource();
+        if (!error) resolved = source;
+      } catch (e) {
+        execFailed = e?.message ?? String(e);
+      }
+      const chosen = chooseSource({ resolved, draft, remembered }, (s) => this.g.agentAlive(s));
       if (chosen) {
         await this.s.open(chosen, settings.filter, draft);
         this.warnSnapshot();
         saveSource(chosen);
         renameOwnPane();
         this.s.syncDraft();
+      } else if (execFailed) {
+        // Nothing binds and the read itself failed: name the failure rather
+        // than offer a picker that cannot fix a missing git.
+        this.s.fail(execFailed);
       } else {
         // Nothing to bind: offer the agents rather than a Retry that cannot
         // resolve a source from inside the review's own tab.
@@ -104,7 +117,7 @@ export default class Revue extends View {
     } catch (e) {
       // A failed open names itself on the error panel, never a dead Loading.
       this.modal = null;
-      this.s.fail(e.message);
+      this.s.fail(e?.message ?? String(e));
     }
     // Focus after the first layout: a handle no element tracks yet ignores
     // focus(), and the review would never hear a key (q, Tab, all of them).
@@ -133,7 +146,7 @@ export default class Revue extends View {
       cx.notify();
     } catch (e) {
       this.modal = null;
-      this.s.fail(e.message);
+      this.s.fail(e?.message ?? String(e));
       cx.notify();
     }
   }

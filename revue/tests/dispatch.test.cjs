@@ -141,7 +141,7 @@ const sandbox = {
     { pane: "pR", mod: "revue", tab: "tR-" + (focusedImpl ? focusedImpl().space : "s1"), focused: true },
   ],
   exec: async (cmd, args, options) => {
-    if (execImpl) return execImpl(cmd, args);
+    if (execImpl) return execImpl(cmd, args, options);
     const a = args ?? [];
     if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
     if (a.includes("--show-toplevel")) return { code: 0, stdout: (options?.cwd ?? "/repo") + "\n", stderr: "" };
@@ -793,8 +793,37 @@ test("dispatch: a git that cannot run is named, not called 'not a repository'", 
   assert.ok(view.s.error, "the failure is reported, not stranded on Loading");
   assert.match(view.s.error, /git/i);
   assert.ok(!view.s.error.includes("Not a git repository"), "a missing git is not a missing repository");
+  assert.match(view.s.error, /not installed or not on PATH/, "ENOENT reads in plain words");
   assert.equal(view.s.loading, false);
   execImpl = null;
+});
+
+test("dispatch: an unreadable resolved source still falls back to a live remembered one", async () => {
+  const remembered = { tab: "t2", space: "s1", agent: "a2", machine: null, root: "/other" };
+  agentsImpl = () => [
+    { address: "a1", tab: "t1", space: "s1", space_name: "revue", tab_name: "1", tab_index: 1 },
+    { address: "a2", tab: "t2", space: "s1", space_name: "revue", tab_name: "2", tab_index: 2 },
+  ];
+  // Every git read fails except the remembered source's repository: the
+  // resolved space is unreachable, the remembered one is alive.
+  execImpl = (cmd, args, options) => {
+    if (options?.cwd !== "/other") throw new Error("machine unreachable");
+    const a = args ?? [];
+    if (a.includes("--show-current")) return { code: 0, stdout: "main\n", stderr: "" };
+    if (a.includes("--show-toplevel")) return { code: 0, stdout: options.cwd + "\n", stderr: "" };
+    if (a.includes("ls-files")) return { code: 0, stdout: "", stderr: "" };
+    return { code: 0, stdout: SAMPLE, stderr: "" };
+  };
+  try {
+    const view = await openedView({ source: remembered });
+    assert.equal(view.s.error, null, "the resolved failure does not strand the copy");
+    assert.equal(view.s.source.tab, "t2", "the live remembered source binds");
+    assert.equal(view.s.source.root, "/other");
+    assert.equal(view.s.loading, false);
+  } finally {
+    execImpl = null;
+    agentsImpl = null;
+  }
 });
 
 test("dispatch: a failed bind names the failure on the error panel", async () => {

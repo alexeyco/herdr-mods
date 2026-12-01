@@ -52,7 +52,9 @@ export async function resolveRoot(folder, on) {
   try {
     r = await git(["rev-parse", "--show-toplevel"], folder, on);
   } catch (e) {
-    throw new Error(`Git could not run: ${e.message}`);
+    // ENOENT is the host's "no such executable": say it in plain words.
+    const detail = /ENOENT/.test(e.message) ? "git is not installed or not on PATH" : e.message;
+    throw new Error(`Git could not run: ${detail}`);
   }
   return r.code === 0 ? r.stdout.trim() : null;
 }

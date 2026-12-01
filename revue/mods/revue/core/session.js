@@ -254,7 +254,7 @@ export class ReviewSession {
     this.diffCursor = at >= 0 ? at : Math.min(this.diffCursor, Math.max(0, rows.length - 1));
   }
 
-  // The row helpers both builders share: prep colours a line (the old and
+  // The row helpers the builders share: prep colours a line (the old and
   // new sides each keep their own open comment or string, a hunk starts
   // afresh), comments place a note inline, right after the line or range it
   // names. A note reads on the side it names: a "-" note is keyed by an
@@ -371,10 +371,16 @@ export class ReviewSession {
   // changed lines plus five rows of context around them.
   hunkRows(file, rows, prep, comments, anns) {
     file.hunks.forEach((h, hi) => {
-      const nums = h.lines.filter((l) => l.newLine).map((l) => l.newLine);
       if (this.view.hunkCollapsed.has(hi)) {
         rows.push({ kind: "folded", hi, count: h.lines.length });
-        for (const a of anns) if (a.line >= nums[0] && a.line <= nums[nums.length - 1]) rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
+        // A folded hunk keeps its comments visible, each side by its own
+        // numbers: a deletion-only hunk has no new numbers at all.
+        const news = h.lines.filter((l) => l.newLine != null).map((l) => l.newLine);
+        const olds = h.lines.filter((l) => l.oldLine != null).map((l) => l.oldLine);
+        const within = (nums, n) => nums.length > 0 && n >= nums[0] && n <= nums[nums.length - 1];
+        for (const a of anns) {
+          if (within(a.type === "-" ? olds : news, a.line)) rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
+        }
         return;
       }
       let lines = h.lines;

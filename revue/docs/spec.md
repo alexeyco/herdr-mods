@@ -44,6 +44,7 @@ The system SHALL open the review of the calling space's repository, bound to tha
 
 - **WHEN** the open fails — git cannot run (missing, a remote machine unreachable), or the diff is over Herdr's 8 MiB output limit
 - **THEN** the pane shows an error panel naming the failure with Retry (`Enter`); it never strands the person on "Loading…"
+- **AND** a live draft or remembered source still binds when the resolved one cannot be read; the panel answers only when nothing binds
 - **AND** the tab itself closes through Herdr, never through the panel
 
 ### Filter modes
@@ -280,7 +281,7 @@ The unsent review SHALL live in the shared `revue.draft` key (`{source, state}`)
 
 The last bound source SHALL live apart in `revue.source`, written on every successful open and never cleared by closing: a tab-born copy resolves from it even when the draft is gone.
 
-A copy whose focused tab holds no agent opens against the draft's source when that agent is alive; without a live draft it shows the error panel and retries on `Enter`.
+A copy whose focused tab holds no agent opens against the draft's source when that agent is alive, else against the remembered source when alive; with neither live it offers the picker of agents, and `Esc` from the picker falls back to the error panel whose `Enter` retries.
 
 #### Draft answers a copy born away from its source
 
@@ -319,7 +320,7 @@ The system SHALL deliver all annotations to the source tab's first agent when th
 
 ### Comment message format
 
-The system SHALL format the delivered message as Revue entries with code context. Body lines of the comment that look like entry headers (`## `) or code fences (` ``` `) carry a leading space, so the comment text cannot break the message's structure.
+The system SHALL format the delivered message as Revue entries with code context. Body lines of the comment that look like entry headers (`## `) or code fences (` ``` `) carry a leading space, so the comment text cannot break the message's structure. The context block's fence is longer than any backtick run that starts a quoted line, so quoted code cannot close the block early.
 
 #### Line annotation entry
 

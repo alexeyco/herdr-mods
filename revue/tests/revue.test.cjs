@@ -165,6 +165,23 @@ test("formatAnnotations: body lines that look like fences are protected", () => 
   assert.ok(out.includes("\n ```\n"), "a fence-looking body line gets a leading space");
 });
 
+test("formatAnnotations: indented header- and fence-looking body lines are protected", () => {
+  const a = new Annotations();
+  a.set({ file: "a.js", line: 1, endLine: null, type: "+", text: "  ## heading\n   ```" });
+  const contents = new Map([["a.js", { newContent: ["code"], oldContent: [] }]]);
+  const out = formatAnnotations(a, contents);
+  assert.ok(out.includes("\n   ## heading"), "an indented header-looking line gets a leading space");
+  assert.ok(out.includes("\n    ```"), "an indented fence-looking line gets a leading space");
+});
+
+test("formatAnnotations: the context fence outruns a fence-like quoted line", () => {
+  const a = new Annotations();
+  a.set({ file: "a.md", line: 1, endLine: null, type: " ", text: "fix the fence" });
+  const contents = new Map([["a.md", { newContent: ["```", "code", "```"], oldContent: [] }]]);
+  const out = formatAnnotations(a, contents);
+  assert.ok(out.includes("````md\n```\n````"), "the quoted fence stays verbatim inside a longer block");
+});
+
 test("formatAnnotations: entry headers, fenced context, ordering", () => {
   const a = new Annotations();
   a.set({ file: "src/app.js", line: 2, endLine: null, type: "+", text: "Rename this" });
@@ -462,6 +479,35 @@ test("session: inline comments, quiet folds, syntax runs", async () => {
   assert.ok(s.diffRows.some((r) => r.kind === "comment"), "comments survive the fold");
   s.toggleView("hunk");
   assert.ok(!s.diffRows.some((r) => r.kind === "folded"));
+});
+
+test("session: a folded deletion-only hunk keeps its '-' comment visible", async () => {
+  const diff = [
+    "diff --git a/gone.js b/gone.js",
+    "@@ -1,2 +0,0 @@",
+    "-first",
+    "-second",
+    "",
+  ].join("\n");
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "D\0gone.js\0", diff, untracked: [] }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "gone.js", line: 1, type: "-" }, "why removed");
+  s.diffCursor = 0;
+  s.toggleView("hunk");
+  assert.ok(s.diffRows.some((r) => r.kind === "folded"));
+  assert.ok(s.diffRows.some((r) => r.kind === "comment" && r.text === "why removed"), "a hunk with no new numbers still shows its '-' note");
+});
+
+test("session: a folded mixed hunk keeps its '-' comment by the old numbers", async () => {
+  const s = new ReviewSession(stubGateway());
+  await s.open(SOURCE, "unstaged");
+  await s.select("src/app.js");
+  s.annotate({ file: "src/app.js", line: 2, type: "-" }, "old side note");
+  s.diffCursor = 0;
+  s.toggleView("hunk");
+  assert.ok(s.diffRows.some((r) => r.kind === "comment" && r.text === "old side note"), "the '-' note reads under the fold");
 });
 
 test("session: hiding reviewed files filters the tree", async () => {

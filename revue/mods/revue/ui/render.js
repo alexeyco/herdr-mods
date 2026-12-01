@@ -396,9 +396,9 @@ export function modal(m, s, t, actions, scrolls) {
   return div();
 }
 
-// A failed snapshot read: what happened, and the way out. The session keeps
-// the previous data, so a retry re-reads without losing annotations. The
-// pane itself closes through Herdr, never through this panel.
+// A failed open or snapshot read: what happened, and the way out. The
+// session keeps the previous data, so a retry re-reads without losing
+// annotations. The pane itself closes through Herdr, never through this panel.
 export function errorPanel(s, t, hooks) {
   return v_flex().flex_1().items_center().justify_center().gap(8).px(24)
     .child(div().font_semibold().text_color(t.foreground).child("Could not load the review"))

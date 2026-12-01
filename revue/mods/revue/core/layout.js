@@ -42,9 +42,11 @@ export function rowHeightFor(wrap, kind, text, chars, rowH) {
 // row, or -1 when the target is not a visible line (file-level note).
 export function editWindowRange(rows, target, selected, off, vp, heights, rowH) {
   const hAt = (i) => (Array.isArray(heights) ? heights[i] : heights);
-  const at = rows.findIndex((r) => r.kind === "line" && target.file === selected
-    && (r.type === "-" ? r.oldLine : r.newLine) === target.line
-    && (r.type === target.type || target.type === " "));
+  const at = target.file === selected
+    ? rows.findIndex((r) => r.kind === "line"
+      && (r.type === "-" ? r.oldLine : r.newLine) === target.line
+      && (r.type === target.type || target.type === " "))
+    : -1;
   let from = 0;
   let acc = 0;
   while (from < rows.length && acc + hAt(from) <= off) { acc += hAt(from); from++; }
