@@ -1,6 +1,7 @@
 // dispatch.test.cjs: the View's key dispatch against stubbed gpui/Herdr.
-// Proves q closes, a opens the comment input and Enter stores the comment,
-// without a window: elements are chainable proxies, host calls are recorded.
+// Proves a opens the comment input and Enter stores the comment, and that
+// nothing inside the review closes it, without a window: elements are chainable
+// proxies, host calls are recorded.
 const { test } = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -61,9 +62,8 @@ function element() {
 const calls = { closed: [], notified: [], sent: [], scrolled: [], stopped: [] };
 let keyboard = false;
 let focusCalls = 0;
-// Tests set these before openedView: the copy's props, a focused() override,
-// and the shared store (the draft lives there).
-let viewProps = { overlay: "ov1" };
+// Tests set these before openedView: a focused() override and the shared
+// store (the draft lives there).
 let focusedImpl = null;
 let sharedStore = {};
 let keysImpl = null;
@@ -121,7 +121,6 @@ const sandbox = {
   VirtualListScrollHandle: { new: () => ({ scroll_to_item: (i) => calls.scrolled.push(i), offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 800, height: vpHeight }), content_size: () => ({ width: 800, height: 6000 }) }) },
   ScrollHandle: { new: () => ({ scroll_to_item: () => {}, offset: () => ({ x: 0, y: 0 }) }) },
   // herdr
-  props: () => viewProps,
   checking: () => true,
   theme: () => new Proxy({}, { get: () => "#101014" }),
   settings: () => ({}),
@@ -154,7 +153,6 @@ const sandbox = {
     return hcImpl ? hcImpl(args) : { code: 0, stdout: "", stderr: "" };
   },
   notify: (n) => calls.notified.push(n),
-  closeOverlay: (id) => calls.closed.push(id),
   run: () => {},
   shared: (k) => sharedStore[k] ?? null,
   setShared: (k, v) => { sharedStore[k] = v; },
@@ -281,7 +279,6 @@ test("dispatch: every modal kind renders without a window", async () => {
   const kinds = [
     () => { view.s.annotate({ file: "a.js", line: 2, type: "+" }, "note"); view.modal = { kind: "list", cursor: 0 }; },
     () => { view.modal = { kind: "info" }; },
-    () => { view.modal = { kind: "confirm", text: "Discard 1 comment(s)?", action: "discard" }; },
   ];
   for (const set of kinds) {
     set();
@@ -427,21 +424,11 @@ test("dispatch: Esc closes the mod's popups but never the review", async () => {
   assert.deepEqual(calls.closed, [], "top-level Esc is inert");
 });
 
-test("dispatch: Esc cancels the reload confirmation, annotations survive", async () => {
+test("dispatch: R reloads at once and keeps the annotations", async () => {
   const view = await openedView();
   view.s.annotate({ file: "a.js", line: 2, type: "+" }, "keep");
   view.key({ keystroke: "shift-r", modifiers: {} }, cx);
-  assert.equal(view.modal?.kind, "confirm");
-  view.key({ keystroke: "escape", modifiers: {} }, cx);
-  assert.equal(view.modal, null);
-  assert.equal(view.s.annotations.size, 1);
-});
-
-test("dispatch: Enter confirms the reload and keeps the annotations", async () => {
-  const view = await openedView();
-  view.s.annotate({ file: "a.js", line: 2, type: "+" }, "kept");
-  view.key({ keystroke: "shift-r", modifiers: {} }, cx);
-  view.key({ keystroke: "enter", modifiers: {} }, cx);
+  assert.equal(view.modal, null, "no confirmation: reload is immediate");
   await new Promise((r) => setImmediate(r));
   assert.equal(view.s.annotations.size, 1);
   assert.equal(view.s.error, null);
@@ -504,6 +491,15 @@ test("git: a failed or oversized read throws instead of returning empty output",
   execImpl = () => ({ code: 1, stdout: "", stderr: "fatal: not a git repository" });
   await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /not a git repository/);
   execImpl = () => ({ code: 0, stdout: "x".repeat(8 * 1024 * 1024), stderr: "" });
+  await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /8 MiB/);
+  execImpl = null;
+});
+
+test("git: an oversized multi-byte read is caught by bytes, not UTF-16 units", async () => {
+  const { loadDiff } = sandbox.__git;
+  // 2.8M three-byte chars = 8.4 MB > 8 MiB, but only 2.8M UTF-16 units, so a
+  // character-count check would let the host-truncated diff through.
+  execImpl = () => ({ code: 0, stdout: "中".repeat(2800000), stderr: "" });
   await assert.rejects(() => loadDiff("/repo", null, "unstaged"), /8 MiB/);
   execImpl = null;
 });

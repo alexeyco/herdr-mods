@@ -19,13 +19,10 @@ export function parseNameStatus(raw) {
   return out;
 }
 
-// The b/ side of a `diff --git a/… b/…` header, unquoted when git quoted it.
-// The runner sets core.quotePath=false, so UTF-8 names arrive raw; git still
-// quotes control characters, with octal byte escapes JSON cannot parse.
-function headerPath(header) {
-  const m = / b\/(.+)$/.exec(header);
-  if (!m) return null;
-  const raw = m[1];
+// Unquote a git path: raw when unquoted, JSON when it parses, else git's octal
+// byte escapes (control characters), which JSON cannot parse. The runner sets
+// core.quotePath=false, so UTF-8 names arrive raw and only control chars quote.
+function unquotePath(raw) {
   if (!raw.startsWith('"')) return raw;
   try {
     return JSON.parse(raw);
@@ -45,6 +42,45 @@ function headerPath(header) {
   }
 }
 
+// The b/ side of a `diff --git a/… b/…` header. A fallback for chunks without
+// ---/+++ markers (binary, mode-only): a path containing " b/" is ambiguous
+// here, so markerPath is preferred whenever the markers exist.
+function headerPath(header) {
+  const m = / b\/(.+)$/.exec(header);
+  return m ? unquotePath(m[1]) : null;
+}
+
+// The file path from the unambiguous ---/+++ markers: everything after
+// `+++ b/` (or `--- a/` for a deleted file) is the path, so a " b/" inside the
+// name cannot mislead the way it does the two-path diff --git header.
+function markerPath(body) {
+  let plus = null;
+  let minus = null;
+  for (const line of body.split("\n")) {
+    if (line.startsWith("@@")) break;
+    if (line.startsWith("+++ ")) plus = line.slice(4);
+    else if (line.startsWith("--- ")) minus = line.slice(4);
+  }
+  const strip = (s, prefix) => {
+    if (s === "/dev/null") return null;
+    let raw = s.startsWith(prefix) ? s.slice(prefix.length) : s;
+    if (raw.startsWith('"')) {
+      const u = unquotePath(raw);
+      raw = u.startsWith(prefix) ? u.slice(prefix.length) : u;
+    }
+    return unquotePath(raw);
+  };
+  if (plus != null) {
+    const p = strip(plus, "b/");
+    if (p != null) return p;
+  }
+  if (minus != null) {
+    const p = strip(minus, "a/");
+    if (p != null) return p;
+  }
+  return null;
+}
+
 // Git's octal escapes are UTF-8 bytes. Decoded here rather than through
 // TextDecoder: the mod sandbox does not guarantee that host API.
 function decodeUtf8(bytes) {
@@ -61,7 +97,7 @@ function decodeUtf8(bytes) {
   return out;
 }
 
-// Unified diff text -> [{ path, hunks, newContent, oldContent }].
+// Unified diff text -> [{ path, hunks, newContent, oldContent, binary, modeOnly }].
 // Each line: { type: " "|"+"|"-", text, oldLine, newLine } (1-based, null on
 // the side the line does not exist). Contents are rebuilt from the lines, so
 // full-file context (-U1000000) yields the whole file on each side.
@@ -71,9 +107,9 @@ export function parseDiff(text) {
     if (!chunk.trim()) continue;
     const nl = chunk.indexOf("\n");
     const header = nl === -1 ? chunk : chunk.slice(0, nl);
-    const path = headerPath(header);
-    if (!path) continue;
     const body = nl === -1 ? "" : chunk.slice(nl + 1);
+    const path = markerPath(body) ?? headerPath(header);
+    if (!path) continue;
     const hunks = [];
     let hunk = null;
     let oldLine = 0;
@@ -108,7 +144,9 @@ export function parseDiff(text) {
         if (l.type !== "+" && l.oldLine) oldContent[l.oldLine - 1] = l.text;
       }
     }
-    files.push({ path, hunks, newContent, oldContent });
+    const binary = /^Binary files /m.test(body) || /^GIT binary patch/m.test(body);
+    const modeOnly = !hunks.length && /^old mode /m.test(body);
+    files.push({ path, hunks, newContent, oldContent, binary, modeOnly });
   }
   return files;
 }
@@ -127,11 +165,13 @@ export function fileAsAdded(path, content) {
   return { path, hunks: lines.length ? [hunk] : [], newContent: lines, oldContent: [] };
 }
 
-// The hunk containing a new-side line: [first, last] new-side line numbers,
-// or null. Used by the "hunk" keyword expansion.
-export function hunkRange(file, line) {
+// The hunk containing a line: [first, last] line numbers on the side the
+// annotation names ("-" reads the old side, everything else the new), or null.
+// Used by the "hunk" keyword expansion.
+export function hunkRange(file, line, type = "+") {
+  const old = type === "-";
   for (const h of file.hunks) {
-    const nums = h.lines.filter((l) => l.newLine).map((l) => l.newLine);
+    const nums = h.lines.map((l) => (old ? l.oldLine : l.newLine)).filter((n) => n);
     if (!nums.length) continue;
     const first = nums[0];
     const last = nums[nums.length - 1];

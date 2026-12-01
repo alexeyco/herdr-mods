@@ -28,7 +28,7 @@ mods/revue/
   ui/render.js       every element, as functions of session and theme
   ui/kit.js          the design kit
   icons/             the mod's own SVGs
-  mod.json           { "$schema": "./mod.schema.json", "version", "place", "title", "overlay", "palette" }
+  mod.json           { "$schema": "./mod.schema.json", "version", "place", "title", "palette" }
   mod.schema.json    Herdr's fields, and every setting with title, description, type, default
 tests/               node --test files, with Herdr's API stubbed
 RECIPE.md            how to install the mod, read by the agent that installs it

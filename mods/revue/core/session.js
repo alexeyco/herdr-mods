@@ -6,6 +6,7 @@ import { parseDiff, parseNameStatus, fileAsAdded, hunkRange } from "./diff.js";
 import { buildTree, flattenTree } from "./tree.js";
 import { Annotations, formatAnnotations } from "./annotations.js";
 import { languageOf, tokenizeLine, WHOLE_FILE_LINES } from "./syntax.js";
+import { EDITOR_ROW_H } from "./layout.js";
 
 export class ReviewSession {
   constructor(gateway) {
@@ -162,6 +163,16 @@ export class ReviewSession {
       this.diffCursor = 0;
       return;
     }
+    if (file.binary) {
+      this.diffRows = [{ kind: "notice", text: "Binary file — its changes are not shown as text" }];
+      this.diffCursor = 0;
+      return;
+    }
+    if (file.modeOnly) {
+      this.diffRows = [{ kind: "notice", text: "File mode changed — no textual diff" }];
+      this.diffCursor = 0;
+      return;
+    }
     // Syntax runs per row: the old and new
     // sides each keep their own open comment or string, a hunk starts afresh.
     const lang = languageOf(file.path);
@@ -196,13 +207,20 @@ export class ReviewSession {
       if (!afterLine.has(at)) afterLine.set(at, []);
       afterLine.get(at).push(a);
     }
-    // A comment reads after the line it names, on its own side: a "+" note
-    // on new line 2 must not also appear after old line 2. Context rows
-    // carry both sides, so they accept any note addressed to their number
-    // (a hunk range may end on a context line).
-    const comments = (lineNo, hi, type) => {
-      for (const a of afterLine.get(lineNo) ?? []) {
-        if (a.type === type || type === " ") rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
+    // A note reads on the side it names: a "-" note is keyed by an old-side
+    // number, everything else by a new-side number. A context row carries both
+    // sides, so it accepts a new-side note by its new number and a "-" note by
+    // its old number — never a "-" note by the new number, which would double it.
+    const comments = (l, hi) => {
+      const push = (a) => rows.push({ kind: "comment", text: a.text, hi, line: a.line, type: a.type });
+      const primary = l.type === "-" ? l.oldLine : l.newLine;
+      for (const a of afterLine.get(primary) ?? []) {
+        if (a.type === l.type || (l.type === " " && a.type !== "-")) push(a);
+      }
+      if (l.type === " " && l.oldLine != null) {
+        for (const a of afterLine.get(l.oldLine) ?? []) {
+          if (a.type === "-") push(a);
+        }
       }
     };
     for (const a of this.annotations.list()) if (a.line === 0 && a.file === this.selected) rows.push({ kind: "comment", text: a.text, hi: -1, line: 0, type: "file", file: true });
@@ -210,15 +228,39 @@ export class ReviewSession {
       (file.newContent ?? []).forEach((text, i) => {
         const c = prep({ type: " ", text, oldLine: i + 1, newLine: i + 1 }, -1);
         rows.push({ kind: "line", ...c });
-        comments(i + 1, -1, " ");
+        comments(c, -1);
       });
     } else if (this.view.collapsed) {
       const changed = new Map();
-      for (const h of file.hunks) for (const l of h.lines) if (l.type !== " " && l.newLine) changed.set(l.newLine, l.type);
+      // Where each old-side line sits in the new file, so a "-" note (which
+      // names an old number) still reads at its deletion point in this view.
+      const oldToNew = new Map();
+      for (const h of file.hunks) {
+        let lastNew = h.newStart - 1;
+        for (const l of h.lines) {
+          if (l.type === "-") { oldToNew.set(l.oldLine, lastNew); continue; }
+          if (l.type !== " " && l.newLine) changed.set(l.newLine, l.type);
+          if (l.oldLine != null && l.newLine) oldToNew.set(l.oldLine, l.newLine);
+          if (l.newLine) lastNew = l.newLine;
+        }
+      }
+      const deletedAt = new Map();
+      for (const a of anns) {
+        if (a.type !== "-") continue;
+        const at = oldToNew.get(a.endLine ?? a.line);
+        if (at == null) continue;
+        if (!deletedAt.has(at)) deletedAt.set(at, []);
+        deletedAt.get(at).push(a);
+      }
+      const emitDeleted = (at) => {
+        for (const a of deletedAt.get(at) ?? []) rows.push({ kind: "comment", text: a.text, hi: -1, line: a.line, type: a.type });
+      };
+      emitDeleted(0);
       (file.newContent ?? []).forEach((text, i) => {
         const c = prep({ type: changed.get(i + 1) ?? " ", text, oldLine: null, newLine: i + 1 }, -1);
         rows.push({ kind: "line", ...c });
-        comments(i + 1, -1, c.type);
+        comments(c, -1);
+        emitDeleted(i + 1);
       });
     } else {
       file.hunks.forEach((h, hi) => {
@@ -239,7 +281,7 @@ export class ReviewSession {
         }
         for (const l of lines) {
           rows.push({ kind: "line", ...prep(l, hi) });
-          comments(l.type === "-" ? l.oldLine : l.newLine, hi, l.type);
+          comments(l, hi);
         }
       });
     }
@@ -362,7 +404,7 @@ export class ReviewSession {
 
   async move(delta) {
     if (this.pane === "tree") {
-      this.treeCursor = Math.min(this.rows.length - 1, Math.max(0, this.treeCursor + delta));
+      this.treeCursor = this.rows.length ? Math.min(this.rows.length - 1, Math.max(0, this.treeCursor + delta)) : 0;
       // Moving onto a file shows it at once; Enter is only for folders.
       const node = this.rows[this.treeCursor]?.node;
       if (node && !node.dir && node.path !== this.selected) await this.select(node.path);
@@ -387,7 +429,7 @@ export class ReviewSession {
     }
     let endLine = null;
     if (/\bhunk\b/i.test(text) && target.line > 0) {
-      const range = hunkRange(this.files.get(target.file), target.line);
+      const range = hunkRange(this.files.get(target.file), target.line, target.type);
       if (range) endLine = range[1];
     }
     this.annotations.set({ file: target.file, line: target.line, endLine, type: target.type, text });
@@ -397,10 +439,6 @@ export class ReviewSession {
   deleteAtCursor() {
     const r = this.cursorLine();
     if (r && this.selected && this.annotations.delete(this.selected, this.annotationLine(r), r.type)) this.buildDiffRows();
-  }
-
-  discardAnnotations() {
-    this.annotations.clear();
   }
 
   markReviewed() {
@@ -427,15 +465,6 @@ export class ReviewSession {
     if (!state) return;
     for (const a of state.annotations ?? []) this.annotations.set(a);
     for (const p of state.reviewed ?? []) this.reviewed.add(p);
-  }
-
-  // After a delivery: the review starts fresh, marks and all.
-  clearReview() {
-    this.annotations.clear();
-    this.reviewed.clear();
-    this.pendingJump = null;
-    this.rebuildTree();
-    this.buildDiffRows();
   }
 
   // ----- view, filters and panes -----
@@ -538,7 +567,7 @@ export class ReviewSession {
     let from = 0;
     let acc = 0;
     while (from < this.diffRows.length && acc + hAt(from) <= off) { acc += hAt(from); from++; }
-    const need = (off - acc) + vp + rowH * 2 + 34;
+    const need = (off - acc) + vp + rowH * 2 + EDITOR_ROW_H;
     let to = from;
     let sum = 0;
     while (to < this.diffRows.length && sum < need) { sum += hAt(to); to++; }

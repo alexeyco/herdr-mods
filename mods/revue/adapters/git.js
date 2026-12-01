@@ -20,9 +20,24 @@ export function git(args, cwd, on) {
   return exec("git", [...READ_ONLY, ...args], { cwd, on });
 }
 
+// UTF-8 byte length: Herdr's exec cap is in bytes, but stdout.length counts
+// UTF-16 units, so a multi-byte diff could slip under a character-count check
+// after the host already truncated it. Count bytes to fail loudly instead.
+function byteLength(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+
 function checked(r, what) {
   if (r.code !== 0) throw new Error(r.stderr?.trim() || `${what} failed`);
-  if (r.stdout.length >= EXEC_LIMIT - 1024) {
+  if (byteLength(r.stdout) >= EXEC_LIMIT - 1024) {
     throw new Error(`${what} exceeds Herdr's 8 MiB output limit — narrow the filter, or commit or stash some changes`);
   }
   return r.stdout;

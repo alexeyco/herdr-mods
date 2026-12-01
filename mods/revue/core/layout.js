@@ -11,6 +11,9 @@ export const CHAR_W = 0.62;
 export const GUTTER_W = 2.8;
 export const LANE_W = 1;
 export const CELL_GAP = 8;
+// The inline comment editor row's height: one owner for the slot the edit
+// window reserves (session.editWindowRange) and the row the view draws.
+export const EDITOR_ROW_H = 34;
 
 // Where the code text starts in a row: everything left of it — the lanes and
 // the gaps between them. Comment rows indent to this same line.

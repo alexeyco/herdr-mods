@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, h_resizable, resizable_panel, Scrollbar } from "gpui-base";
 import { syntaxColors } from "../core/syntax.js";
 import { wrapRuns } from "../core/diff.js";
-import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, textStart, wrapChars, rowHeightFor, shortPath } from "../core/layout.js";
+import { CHAR_W, GUTTER_W, LANE_W, CELL_GAP, EDITOR_ROW_H, textStart, wrapChars, rowHeightFor, shortPath } from "../core/layout.js";
 import {
   TREE_ROW_H, ROW_H, SMALL, TREE_W, codeFont, codeSize, rowHeight,
   row, badge, segment, segmentIcon, keycap, popupPanel, scrim, popupTitle, hint, commentIcon, button,
@@ -42,7 +42,7 @@ function treeBar(s, t, hooks) {
     .children(FILTERS.map(([value, label, key]) =>
       segment(label, s.filter === value, (e, cx) => hooks.onFilter(value, cx), key)))
     .child(div().flex_1())
-    .child(segmentIcon(s.untracked ? "eye" : "eye-off", s.untracked, hooks.onUntracked, "u", "Untracked files"))
+    .child(segmentIcon(s.untracked ? "eye" : "eye-off", s.untracked, hooks.onUntracked, "u", "Untracked files", s.filter !== "unstaged"))
     .child(segmentIcon("check", s.hideReviewed, hooks.onUnreviewed, "F", "Only unreviewed files"));
 }
 
@@ -196,7 +196,7 @@ function editWindow(s, t, h, hooks, editing, editEl, chars, editScroll) {
 }
 
 function editRow(t, editing, editEl) {
-  return h_flex().h(34).flex_none().px(8).gap(6).items_center()
+  return h_flex().h(EDITOR_ROW_H).flex_none().px(8).gap(6).items_center()
     .child(commentIcon(12).text_color(t.accent))
     .child(badge(editing.target.line === 0 ? "file" : `:${editing.target.line}`, t.accent))
     .child(editEl)
@@ -272,6 +272,10 @@ function diffRow(s, t, r, index, chars, editing) {
       .child(div().text_size(SMALL).text_color(t.muted)
         .child("Could not read this file — it may be larger than Herdr's 1 MiB read limit"));
   }
+  if (r.kind === "notice") {
+    return h_flex().id(rid).h(rowHeight()).px(12).items_center()
+      .child(div().text_size(SMALL).text_color(t.muted).child(r.text));
+  }
   const cursor = index === s.diffCursor && s.pane === "diff";
   const editTarget = editing && editing.target.file === s.selected && r.kind === "line"
     && (r.type === "-" ? r.oldLine : r.newLine) === editing.target.line
@@ -344,25 +348,25 @@ export function modal(m, s, t, actions, scrolls) {
     const choices = m.choices ?? [];
     return scrim().child(popupPanel(520)
       .child(popupTitle("Choose the agent to review"))
-      .child(popupList("revue-agents", choices.length, ROW_H, (i) => `agent-${i}`,
+      .child(popupList("revue-agents", choices.length, ROW_H, (i) => `agent-${choices[i].address}`,
         (range) => choices.slice(range.start, range.end).map((c, k) => {
           const i = range.start + k;
-          return row(`agent-${i}`, i === m.cursor)
+          return row(`agent-${c.address}`, i === m.cursor)
             .hover((el) => el.bg(t.hover))
             .child(div().flex_1().truncate().child(c.label));
         }),
         scrolls.agents, (i, cx) => actions.choose(i, cx)))
       .child(h_flex().flex_none().justify_end().gap(8).items_center()
-        .child(hintKeys([["↑↓", "choose"], ["Enter", "review"]], t))));
+        .child(hintKeys([["↑↓", "choose"], ["Enter", "review"], ["Esc", "cancel"]], t))));
   }
   if (m.kind === "list") {
     const entries = s.annotations.list();
     return scrim().child(popupPanel(640)
       .child(popupTitle(`Annotations (${entries.length})`))
-      .child(popupList("revue-annotations", entries.length, ROW_H, (i) => `ann-${i}`,
+      .child(popupList("revue-annotations", entries.length, ROW_H, (i) => `ann-${entries[i].file}:${entries[i].line}:${entries[i].type}`,
         (range) => entries.slice(range.start, range.end).map((a, k) => {
           const i = range.start + k;
-          return row(`ann-${i}`, i === m.cursor)
+          return row(`ann-${a.file}:${a.line}:${a.type}`, i === m.cursor)
             .hover((el) => el.bg(t.hover))
             .child(div().flex_1().truncate().child(a.line ? `${a.file}:${a.line}` : a.file))
             .child(div().w(240).truncate().text_color(t.muted).child(a.text));
@@ -385,15 +389,6 @@ export function modal(m, s, t, actions, scrolls) {
       .child(h_flex().flex_none().justify_end().gap(8).items_center()
         .child(hintKeys([["Enter", "close"], ["Esc", "close"]], t))
         .child(button("info-close", "Close", "raised", (_e, cx) => actions.no(cx)))));
-  }
-  if (m.kind === "confirm") {
-    const verb = m.action === "reload" ? "Reload" : "Discard";
-    return scrim().child(popupPanel(420)
-      .child(popupTitle(m.text))
-      .child(h_flex().flex_none().justify_end().gap(8).text_size(12)
-        .child(button("confirm-no", "Cancel", "raised", (_e, cx) => actions.no(cx)))
-        .child(button("confirm-yes", verb, m.action === "reload" ? "solid" : "danger", (_e, cx) => actions.yes(cx))))
-      .child(hintKeys([["Esc", "cancel"], ["Enter", verb.toLowerCase()]], t)));
   }
   return div();
 }

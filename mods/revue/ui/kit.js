@@ -67,7 +67,7 @@ export function segment(label, active, onClick, key) {
 }
 
 // An icon-only toggle with its key in a keycap, for tight sub-headers.
-export function segmentIcon(name, active, onClick, key, title) {
+export function segmentIcon(name, active, onClick, key, title, disabled = false) {
   const t = theme();
   return h_flex()
     .id(`seg-${name}`)
@@ -77,13 +77,15 @@ export function segmentIcon(name, active, onClick, key, title) {
     .gap(4)
     .items_center()
     .rounded(4)
-    .text_color(active ? t.foreground : t.dim)
-    .when(active, (el) => el.bg(t.selected))
-    .hover((s) => s.bg(t.hover).text_color(t.foreground))
-    .active((s) => s.bg(t.selected))
+    .text_color(active && !disabled ? t.foreground : t.dim)
+    .when(active && !disabled, (el) => el.bg(t.selected))
+    .when(disabled, (el) => el.opacity(0.5))
+    .when(!disabled, (el) => el
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .active((s) => s.bg(t.selected)))
     .on_click(onClick)
     .child(Icon(name, 12))
-    .tooltip(`${title} — key ${key}`);
+    .tooltip(disabled ? `${title} — unstaged mode only` : `${title} — key ${key}`);
 }
 
 // A pressable key, drawn as the example mod draws them: raised, bordered,
@@ -175,15 +177,13 @@ export function scrim() {
   return div().absolute().inset_0().flex().items_center().justify_center().bg(SCRIM);
 }
 
-// A commit/cancel button, as Herdr's shipped confirm mod draws them. `solid`
-// is the decision's commit; `danger` marks a destructive commit with the
-// theme's own red (ansi1, the deleted-line color) instead of inventing one.
-// `small` is the compact tier for quiet inline surfaces, like the error panel.
+// A commit/cancel button, as Herdr's shipped mods draw them. `solid` is the
+// decision's commit; `raised` is the quiet alternative. `small` is the compact
+// tier for quiet inline surfaces, like the error panel.
 export function button(id, label, kind, onClick, small = false) {
   const t = theme();
-  const danger = kind === "danger";
   const bg = kind === "solid" ? t.solid : t.raised;
-  const fg = kind === "solid" ? t.solid_foreground : danger ? t.ansi1 : t.foreground;
+  const fg = kind === "solid" ? t.solid_foreground : t.foreground;
   return h_flex()
     .id(id)
     .h(small ? 26 : 32)
@@ -192,7 +192,7 @@ export function button(id, label, kind, onClick, small = false) {
     .rounded(small ? 6 : 8)
     .when(small, (el) => el.text_size(12))
     .border(1)
-    .border_color(kind === "solid" ? bg : danger ? t.ansi1 : t.input)
+    .border_color(kind === "solid" ? bg : t.input)
     .bg(bg)
     .text_color(fg)
     .hover((s) => s.opacity(0.88))

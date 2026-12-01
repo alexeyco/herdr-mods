@@ -91,7 +91,7 @@ export default class Revue extends View {
       await this.s.open(chosen, settings.filter);
       this.warnSnapshot();
       saveSource(chosen);
-      renameOwnPane(chosen.root);
+      renameOwnPane();
       this.syncDraft();
     } else {
       // Nothing to bind: offer the agents rather than a Retry that cannot
@@ -117,7 +117,7 @@ export default class Revue extends View {
     }
     this.modal = null;
     saveSource(source);
-    renameOwnPane(source.root);
+    renameOwnPane();
     const draft = loadDraft();
     if (draft?.source?.tab === source.tab) this.s.restore(draft.state);
     await this.s.open(source, this.initialFilter ?? DEFAULT_SETTINGS.filter);
@@ -229,9 +229,8 @@ export default class Revue extends View {
         });
       }
       this.listScroll.scroll_to_item(m.cursor);
-    } else if (e.keystroke === "enter") {
-      if (m.kind === "info") this.closeModal();
-      else if (m.kind === "confirm") this.confirmYes(cx);
+    } else if (e.keystroke === "enter" && m.kind === "info") {
+      this.closeModal();
     }
     cx.notify();
   }
@@ -239,15 +238,6 @@ export default class Revue extends View {
   closeModal() {
     this.modal = null;
     this.handle.focus();
-  }
-
-  // Leaving with annotations always asks first — including from the error
-  // panel, where a retry failed but the comments are still worth keeping.
-  confirmYes(cx) {
-    const m = this.modal;
-    this.modal = null;
-    if (m.action === "reload") this.reload(cx);
-    cx.notify();
   }
 
   // ----- actions -----
@@ -308,8 +298,7 @@ export default class Revue extends View {
       }
       case "filter_reviewed": s.toggleHideReviewed(); break;
       case "reload":
-        if (s.annotations.size) this.modal = { kind: "confirm", text: `Reload the diff? ${s.annotations.size} comment(s) will be kept.`, action: "reload" };
-        else this.reload(cx);
+        this.reload(cx);
         break;
     }
   }
@@ -559,7 +548,6 @@ export default class Revue extends View {
       .child(ui.body(s, t, h, hooks, this.fileIcons, this.editing, this.buildEditEl(), this.diffW, this.editScroll))
       .child(ui.statusBar(s, t, hooks, this.editing, paneKey()))
       .when(m, (el) => el.child(ui.modal(m, s, t, {
-        yes: (cx) => this.confirmYes(cx),
         no: (cx) => {
           this.modal = null;
           this.handle.focus();

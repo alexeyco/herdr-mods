@@ -90,6 +90,11 @@ test("parseDiff: UTF-8 paths raw (quotePath=false) and octal-quoted fallback", (
   assert.equal(parseDiff(quoted)[0].path, "src/пр.js");
 });
 
+test("parseDiff: a path containing ' b/' is read from the +++ marker", () => {
+  const diff = "diff --git a/foo b/bar.js b/foo b/bar.js\n--- a/foo b/bar.js\n+++ b/foo b/bar.js\n@@ -1,1 +1,1 @@\n-x\n+y\n";
+  assert.equal(parseDiff(diff)[0].path, "foo b/bar.js");
+});
+
 test("parseNameStatus: plain and rename pairs", () => {
   const raw = "M\0a.js\0A\0b.js\0R100\0old.js\0new.js\0D\0gone.js\0";
   const marks = parseNameStatus(raw);
@@ -641,15 +646,7 @@ test("session: filter and untracked operations report whether a reload is due", 
   assert.equal(s.togglePane(), "tree");
 });
 
-test("session: discardAnnotations clears through the store API", async () => {
-  const s = new ReviewSession(stubGateway());
-  await s.open(SOURCE, "unstaged");
-  s.annotate({ file: "b.js", line: 1, type: "+" }, "note");
-  s.discardAnnotations();
-  assert.equal(s.annotations.size, 0);
-});
-
-test("session: serialize, restore and clear carry the unsent review", async () => {
+test("session: serialize and restore carry the unsent review", async () => {
   const s = new ReviewSession(stubGateway());
   await s.open(SOURCE, "unstaged");
   s.annotate({ file: "src/app.js", line: 2, type: "+" }, "note");
@@ -661,9 +658,6 @@ test("session: serialize, restore and clear carry the unsent review", async () =
   await t.open(SOURCE, "unstaged");
   assert.equal(t.annotations.size, 2);
   assert.ok(t.reviewed.has("src/app.js"));
-  t.clearReview();
-  assert.equal(t.annotations.size, 0);
-  assert.equal(t.reviewed.size, 0);
 });
 
 test("session: horizontal scroll clamps to the longest line", async () => {
@@ -805,4 +799,88 @@ test("syntax: every file gets a lexer, unknown extensions fall back", () => {
   const sql = tokenizeLine("select * from t -- note", "sql").runs;
   assert.equal(sql[0].kind, "keyword");
   assert.ok(sql.some((r) => r.kind === "comment"));
+});
+
+// ----- regression: side-correct comments, ranges, paths, non-text files -----
+
+const SIDE_DIFF = [
+  "diff --git a/a.js b/a.js",
+  "@@ -1,3 +1,2 @@",
+  " line one",
+  "-line two",
+  " line three",
+  "",
+].join("\n");
+
+function sideGateway() {
+  return stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "M\0a.js\0", diff: SIDE_DIFF, untracked: [] }),
+  });
+}
+
+test("session: a '-' note reads once on its own side, not the context's new number", async () => {
+  const s = new ReviewSession(sideGateway());
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "a.js", line: 2, type: "-" }, "note on deleted line");
+  const comments = s.diffRows.filter((r) => r.kind === "comment");
+  assert.equal(comments.length, 1, "not doubled after the context row of the same new number");
+  const keys = comments.map((r) => s.rowKey(r));
+  assert.equal(new Set(keys).size, keys.length, "comment row keys stay unique");
+});
+
+test("session: collapsed view keeps a '-' note at its deletion point", async () => {
+  const s = new ReviewSession(sideGateway());
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "a.js", line: 2, type: "-" }, "deleted note");
+  s.toggleView("collapsed");
+  const comments = s.diffRows.filter((r) => r.kind === "comment");
+  assert.equal(comments.length, 1, "the '-' note stays visible in collapsed view");
+  assert.equal(comments[0].text, "deleted note");
+});
+
+test("session: hunk expansion on a deleted line quotes the old side", async () => {
+  const diff = [
+    "diff --git a/b.js b/b.js",
+    "@@ -10,4 +10,3 @@",
+    " ctx",
+    "-gone",
+    "-gone2",
+    " ctx2",
+    "",
+  ].join("\n");
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "M\0b.js\0", diff, untracked: [] }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  s.annotate({ file: "b.js", line: 11, type: "-" }, "fix this hunk");
+  const a = s.annotations.list()[0];
+  assert.equal(a.endLine, 13, "the range end is the hunk's old-side last line");
+  const out = s.message();
+  assert.ok(out.includes("## b.js:11-13 (-)"), "header spans the old-side range");
+  assert.ok(out.includes("gone\ngone2"), "both deleted lines are quoted");
+});
+
+test("session: binary and mode-only files show a notice, not 'no changes'", async () => {
+  const bin = "diff --git a/img.png b/img.png\nindex 111..222 100644\nBinary files a/img.png and b/img.png differ\n";
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "M\0img.png\0", diff: bin, untracked: [] }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  assert.deepEqual(s.diffRows.map((r) => r.kind), ["notice"]);
+  const mode = "diff --git a/f b/f\nold mode 100644\nnew mode 100755\n";
+  const t = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "M\0f\0", diff: mode, untracked: [] }),
+  }));
+  await t.open(SOURCE, "unstaged");
+  assert.deepEqual(t.diffRows.map((r) => r.kind), ["notice"]);
+});
+
+test("session: moving in an empty tree keeps the cursor at 0", async () => {
+  const s = new ReviewSession(stubGateway({
+    snapshot: async () => ({ branch: "main", paths: [], nameStatus: "", diff: "", untracked: [] }),
+  }));
+  await s.open(SOURCE, "unstaged");
+  s.pane = "tree";
+  await s.move(-1);
+  assert.equal(s.treeCursor, 0);
 });

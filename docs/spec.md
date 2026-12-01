@@ -225,8 +225,7 @@ The system SHALL re-read the diff snapshot on `R`, keeping annotations and revie
 #### Reload with annotations
 
 - **WHEN** `R` is pressed while annotations exist
-- **THEN** a confirmation is shown first; on confirm the snapshot refreshes and annotations are kept
-- **AND** `Esc` or Cancel leaves the snapshot untouched
+- **THEN** the snapshot refreshes at once and the annotations and reviewed marks are kept; no confirmation is shown
 
 #### Reload failures and lost files
 
@@ -270,7 +269,7 @@ The system SHALL never close the review itself: closing the tab delivers the uns
 #### Esc closes popups, never the review
 
 - **WHEN** `Esc` is pressed with one of the mod's popups open
-- **THEN** the popup closes (a confirmation is cancelled, nothing is discarded or reloaded)
+- **THEN** the popup closes (nothing is discarded or reloaded)
 - **AND** with the inline editor open, `Esc` cancels only the edit
 - **AND** at top level `Esc` is inert: the review keeps its surface and its keys
 - **AND** while one of the mod's popups or the error panel is on screen, no key reaches Herdr at all: a stray key over a popup never closes the review tab

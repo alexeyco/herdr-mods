@@ -2,7 +2,7 @@
 // gateway the core session expects, plus the launch-time reads (source tab,
 // agent, settings) and the delivery/close side effects.
 import {
-  readTextFile, appHome, exec, hc, notify, focused, agents, spaces, panes, run, shared, setShared, keys,
+  readTextFile, appHome, hc, notify, focused, agents, spaces, panes, run, shared, setShared, keys,
 } from "herdr";
 import { mergeSettings } from "../core/settings.js";
 import { shortPath } from "../core/layout.js";
@@ -77,7 +77,7 @@ export async function sourceForChoice(choice) {
 // Name the review's pane "revue" (bright, like the agent's program name);
 // the muted home-relative path reads in the mod's path bar directly below,
 // since Herdr's header is a single bright string with no two-tone cwd.
-export function renameOwnPane(root) {
+export function renameOwnPane() {
   const space = spaces().find((s) => s.active);
   const tab = (space?.tabs ?? []).find((t) => t.active)?.id;
   const pane = panes().find((p) => p.mod === "revue" && p.tab === tab)?.pane;
